@@ -1,7 +1,7 @@
 # Future note: Find out which type of regression is best for this, likely logistric regression as we will be using classification
 # Multi class classification might be required too
 from sklearn.linear_model import LinearRegression
-from data_prep import data_splitting
+from data_cleaning.data_prep import data_splitting
 
 lr = LinearRegression()
 def linear_regression():

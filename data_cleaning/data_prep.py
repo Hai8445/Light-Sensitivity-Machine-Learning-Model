@@ -17,4 +17,4 @@ def data_splitting(data = data):
     x_train, x_test, y_train, y_test = train_test_split(input_data, output_data, test_size= 0.2, random_state = 100)
 
     return x_train, x_test, y_train, y_test
-
+ 
