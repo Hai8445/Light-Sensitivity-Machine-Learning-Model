@@ -1,12 +1,53 @@
 # Future note: Find out which type of regression is best for this, likely logistric regression as we will be using classification
-# Multi class classification might be required too
+# Note: Logistic Regression used for prototype
+# An Artificial Neural Network will be used in the future
 from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.preprocessing import StandardScaler
 import numpy as np
 
-from data_cleaning.data_prep import gaze_data, format_open_source_data
+from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data
+
+def home_tested_data_ml_model(data_path):
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
+    combined_df = combine_home_tested_data(eeg_df, gaze_df, nback_df)
+
+    # Define features
+    x = combined_df.drop(columns = ['Reaction Time (Correct Targets)'])
+    # Define label
+    y = combined_df['Reaction Time (Correct Targets)']
+
+    # Check reaction speed
+    # 1 if slow, 0 otherwise
+    median_reaction_speed = y.median()
+    y_class = (y > median_reaction_speed).astype(int)
+
+    x.columns = x.columns.astype(str)
+    x_train, x_test, y_train, y_test = train_test_split(x, y_class, test_size=0.2, random_state=42)
+
+    # Split and scale data
+    scaler = StandardScaler()
+    x_train_scaled = scaler.fit_transform(x_train)
+    x_test_scaled = scaler.transform(x_test)
+
+    # Train model
+    classifier = LogisticRegression(
+        # Configure hyperparameters
+        C = 0.1, 
+        penalty = 'l2', 
+        solver = 'lbfgs',
+        class_weight = 'balanced', 
+        max_iter = 1000
+    )
+
+    classifier.fit(x_train_scaled, y_train)
+
+    testing_pred_y = classifier.predict(x_test_scaled)
+    accuracy = accuracy_score(y_test, testing_pred_y)
+    print(f"Model Accuracy: {accuracy * 100:.2f}%")
+    print(classification_report(y_test, testing_pred_y))
+
 def open_source_data_ml_model(data_path):
     x_train, x_test, y_train, y_test = format_open_source_data(data_path)
 
@@ -37,15 +78,6 @@ def open_source_data_ml_model(data_path):
     print(f"Model Accuracy: {accuracy * 100:.2f}%")
     print(classification_report(y_test, testing_pred_y))
     
-
-open_source_data_ml_model('open_source_data/sam_40_dataset/sam_40_dataset/raw_data')
-
-# def linear_regression():
-#     x_train, x_test, y_train, y_test = data_splitting()
-#     lr.fit(x_train, y_train)
-#     training_pred_y = lr.predict(x_train)
-#     testing_pred_y = lr.predict(x_test)
-
 def gaze_classifier(file):
     x_train, x_test, y_train, y_test = gaze_data(file)
     classifier = LogisticRegression(max_iter = 1000)
@@ -60,3 +92,13 @@ def gaze_classifier(file):
     return classifier
 # Evaluate model performance
 # model = gaze_classifier("home_tested_data/P1_S1_C1_Standard_BlockA_V1_2026-08-11_GAZE_TRACKING(Continuous_Gaze_Stream).csv")
+
+if __name__ == "__main__":
+    # Evaluate model performance
+    home_tested_data_ml_model('home_tested_data/23_07_2026_Test')
+    # open_source_data_ml_model('open_source_data/sam_40_dataset/raw_data')
+
+    # eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data('home_tested_data/23_07_2026_Test')
+
+    # combined_df = combine_home_tested_data(eeg_df, gaze_df, nback_df)
+    # print(combined_df['Reaction Time (Correct Targets)'].isna().sum())
