@@ -98,6 +98,7 @@ def load_home_tested_data(folder_path):
     eeg_cols[22] = 'unix_time'
     eeg_df = eeg_df.rename(columns=eeg_cols)
 
+    # eeg datetime mismatched, correct to UK Timezone
     eeg_df['datetime'] = pd.to_datetime(eeg_df['unix_time'], unit='s', utc=True).dt.tz_convert('Europe/London').dt.tz_localize(None)
 
     # Create EEG Channels

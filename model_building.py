@@ -2,9 +2,11 @@
 # Note: Logistic Regression used for prototype
 # An Artificial Neural Network will be used in the future
 from sklearn.model_selection import train_test_split, cross_val_score
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.preprocessing import StandardScaler
+
+import joblib
 import numpy as np
 
 from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data
@@ -18,8 +20,7 @@ def home_tested_data_ml_model(data_path):
     # Define label
     y = combined_df['Reaction Time (Correct Targets)']
 
-    # Check reaction speed
-    # 1 if slow, 0 otherwise
+    # Check reaction speed, 1 if slow, 0 otherwise
     median_reaction_speed = y.median()
     y_class = (y > median_reaction_speed).astype(int)
 
@@ -47,6 +48,7 @@ def home_tested_data_ml_model(data_path):
     accuracy = accuracy_score(y_test, testing_pred_y)
     print(f"Model Accuracy: {accuracy * 100:.2f}%")
     print(classification_report(y_test, testing_pred_y))
+
 
 def open_source_data_ml_model(data_path):
     x_train, x_test, y_train, y_test = format_open_source_data(data_path)
@@ -77,8 +79,30 @@ def open_source_data_ml_model(data_path):
 
     print(f"Model Accuracy: {accuracy * 100:.2f}%")
     print(classification_report(y_test, testing_pred_y))
+
+    # Save model
+    joblib.dump(classifier, 'models/open_source_model.pkl')
+    joblib.dump(scaler, 'models/scaler.pkl')
+    
+# Call pre trained model and run data through it
+def train_pre_trained_open_source_classififer(data_path):
+    # Format data
+    _, x_test, _, y_test = format_open_source_data(data_path)
+
+    # Load classifier
+    loaded_classifier = joblib.load('models/open_source_model.pkl')
+    # Load scaler
+    loaded_scaler = joblib.load('models/scaler.pkl')
+
+    x_test_scaled = loaded_scaler.transform(x_test)
+    predictions = loaded_classifier.predict(x_test_scaled)
+
+    return predictions
     
 def gaze_classifier(file):
+    # Ignore this function 
+    # Trains gaze data alone
+    # Made to ensure the gaze data is suitable for an ml model
     x_train, x_test, y_train, y_test = gaze_data(file)
     classifier = LogisticRegression(max_iter = 1000)
     classifier.fit(x_train, y_train)
@@ -95,8 +119,9 @@ def gaze_classifier(file):
 
 if __name__ == "__main__":
     # Evaluate model performance
-    home_tested_data_ml_model('home_tested_data/23_07_2026_Test')
-    # open_source_data_ml_model('open_source_data/sam_40_dataset/raw_data')
+    # home_tested_data_ml_model('data/home_tested_data/23_07_2026_Test')
+    # open_source_data_ml_model('data/open_source_data/sam_40_dataset/raw_data')
+    train_pre_trained_open_source_classififer('data/open_source_data/sam_40_dataset/raw_data')
 
     # eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data('home_tested_data/23_07_2026_Test')
 
