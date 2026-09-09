@@ -5,6 +5,7 @@ from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.preprocessing import StandardScaler
+from sklearn.utils.class_weight import compute_class_weight
 
 import joblib
 import numpy as np
@@ -61,23 +62,36 @@ def open_source_data_ml_model(data_path):
     x_train_scaled = scaler.fit_transform(x_train)
     x_test_scaled = scaler.transform(x_test)
 
+    # Calculate class weights
+    classes = np.unique(y_train) # Required for partial fit technique
+    weights = compute_class_weight('balanced', classes = classes, y = y_train)
+    class_weight_dictionary = dict(zip(classes, weights))
+
+
     # Train the Logistic Regression classifier, configure hyperparameters
-    classifier = LogisticRegression(
-        C = 0.1, # Increase regularisation
+    classifier = SGDClassifier(
+        loss = 'log_loss', # Logistic Regression model
         penalty = 'l2', # Regularisation technique
-        solver = 'lbfgs',
-        class_weight = 'balanced', # Adjust data if you don't have an even amount of data
-        max_iter=1000, # Prevent too much data input
-        
+        alpha = 1, # Increase regularisation to prevent overfitting
+        class_weight = class_weight_dictionary, # Adjust data if you don't have an even amount of data
+        random_state = 42, # Prevent too much data input
         )
 
-    classifier.fit(x_train_scaled, y_train)
+    epochs = 3 # Number of iterations
 
-    # Evaluate the model
+    print("Training started, this may take a few minutes")
+    for epoch in range(epochs):
+        # One iteration (epoch)
+        classifier.partial_fit(x_train_scaled, y_train, classes = classes)
+
+        # give accuracy of each epoch
+        training_accuracy = classifier.score(x_train_scaled, y_train)
+        print(f"Epoch {epoch + 1}/{epochs} Complete. Accuracy: {training_accuracy * 100:.2f}%")
+
     testing_pred_y = classifier.predict(x_test_scaled)
     accuracy = accuracy_score(y_test, testing_pred_y)
 
-    print(f"Model Accuracy: {accuracy * 100:.2f}%")
+    print(f"\nFinal Model Accuracy: {accuracy * 100:.2f}%")
     print(classification_report(y_test, testing_pred_y))
 
     # Save model
@@ -120,8 +134,8 @@ def gaze_classifier(file):
 if __name__ == "__main__":
     # Evaluate model performance
     # home_tested_data_ml_model('data/home_tested_data/23_07_2026_Test')
-    # open_source_data_ml_model('data/open_source_data/sam_40_dataset/raw_data')
-    train_pre_trained_open_source_classififer('data/open_source_data/sam_40_dataset/raw_data')
+    open_source_data_ml_model('data/open_source_data/sam_40_dataset/raw_data')
+    # train_pre_trained_open_source_classififer('data/open_source_data/sam_40_dataset/raw_data')
 
     # eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data('home_tested_data/23_07_2026_Test')
 
