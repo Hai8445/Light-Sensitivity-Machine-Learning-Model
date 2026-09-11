@@ -67,7 +67,7 @@ def open_source_data_ml_model(data_path):
         solver = 'adam',
         max_iter = 50, # No of epochs (iterations)
         random_state = 42,
-        verbose = True # Automatically print each iterations progress        
+        verbose = True # Automatically print each iterations progress 
         )
 
     classifier.fit(x_train_scaled, y_train)
