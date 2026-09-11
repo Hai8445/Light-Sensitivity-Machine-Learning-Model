@@ -49,8 +49,8 @@ def home_tested_data_ml_model(data_path):
     print(classification_report(y_test, testing_pred_y))
 
 
-def open_source_data_ml_model(data_path):
-    x_train, x_test, y_train, y_test = format_open_source_data(data_path)
+def open_source_data_ml_model(open_source_path, home_tested_path):
+    x_train, x_test, y_train, y_test = create_main_eeg_dataset(open_source_path, home_tested_path)
 
     # Flatten the tables to 1D
     y_train = np.ravel(y_train)
@@ -65,7 +65,7 @@ def open_source_data_ml_model(data_path):
         hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
         activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
         solver = 'adam',
-        max_iter = 2, # No of epochs (iterations)
+        max_iter = 1, # No of epochs (iterations)
         random_state = 42,
         verbose = True # Automatically print each iterations progress 
         )
@@ -80,8 +80,8 @@ def open_source_data_ml_model(data_path):
     print(classification_report(y_test, testing_pred_y))
 
     # Save model
-    joblib.dump(classifier, 'models/open_source_model.pkl')
-    joblib.dump(scaler, 'models/scaler.pkl')
+    joblib.dump(classifier, 'models/master_eeg_model.pkl')
+    joblib.dump(scaler, 'models/master_scaler.pkl')
     
 # Call pre trained model and run data through it
 def train_pre_trained_open_source_classififer(data_path):
@@ -119,7 +119,7 @@ def gaze_classifier(file):
 if __name__ == "__main__":
     # Evaluate model performance
     # home_tested_data_ml_model('data/home_tested_data/23_07_2026_Test')
-    open_source_data_ml_model('data/open_source_data/sam_40_dataset/raw_data')
+    open_source_data_ml_model('data/open_source_data/sam_40_dataset/raw_data', 'data/home_tested_data/23_07_2026_Test')
     # train_pre_trained_open_source_classififer('data/open_source_data/sam_40_dataset/raw_data')
 
     # eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data('home_tested_data/23_07_2026_Test')
