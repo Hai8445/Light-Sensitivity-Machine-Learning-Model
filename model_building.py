@@ -8,7 +8,7 @@ from sklearn.neural_network import MLPClassifier
 import joblib
 import numpy as np
 
-from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data
+from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
@@ -65,7 +65,7 @@ def open_source_data_ml_model(data_path):
         hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
         activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
         solver = 'adam',
-        max_iter = 50, # No of epochs (iterations)
+        max_iter = 2, # No of epochs (iterations)
         random_state = 42,
         verbose = True # Automatically print each iterations progress 
         )

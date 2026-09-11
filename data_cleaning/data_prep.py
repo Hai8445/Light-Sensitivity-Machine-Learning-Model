@@ -1,5 +1,5 @@
 import pandas as pd
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import train_test_split, GroupShuffleSplit
 from data_cleaning.data_cleaning import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels
 
 import glob
@@ -9,22 +9,30 @@ import numpy as np
 import csv
 
 
-def retrieve_open_source_data(data_location):
+
+def retrieve_open_source_data(data_location, time_interval = 1, fs = 128):
     file_list = glob.glob(f"{data_location}/*.mat")
     
     features = []
     labels = []
     participant_ids = []
+
+    interval_samples = int(time_interval * fs)
     for file_path in file_list:
-        filename = file_path.split('\\')[-1]
+        # ideal filename to prevent data leakage
+        filename = os.path.basename(file_path)
 
         # Remove _ from filenames 
         filename_parts = filename.split('_sub_')
 
         # Get subject ID and task label
         task_label = filename_parts[0] # e.g. Arithmetic, Mirror Image, Relax, Stroop
-
         subject_id = filename_parts[1].split('_')[0]
+
+        if 'relax' in task_label.lower():
+            binary_label = 0
+        else:
+            binary_label = 1
 
         # Retrieve matlab data
         matlab_data = sci.loadmat(file_path)
@@ -32,6 +40,7 @@ def retrieve_open_source_data(data_location):
 
         participant_data = np.zeros_like(raw_participant_data)
 
+        # Filter and normalise each brainwave channel
         for i in range(raw_participant_data.shape[0]):
             channel_data = raw_participant_data[i, :]
             channel_series = pd.Series(channel_data)
@@ -41,18 +50,29 @@ def retrieve_open_source_data(data_location):
 
             participant_data[i, :] = channel_normalised
 
-        # Return the data
-        features.append(participant_data)
-        labels.append(task_label)
-        participant_ids.append(subject_id)
+        # Time slicing
+        num_channels, total_samples = participant_data.shape
+        num_intervals = total_samples // interval_samples
+
+        for t in range(num_intervals):
+            start = t * interval_samples
+            end = start + interval_samples
+
+            # Get a one second chunk from all channels
+            sectioned_data = participant_data[:, start:end]
+
+            features.append(sectioned_data)
+            labels.append(binary_label)
+            participant_ids.append(subject_id)
+
 
     x = np.array(features)
     y = np.array(labels)
 
-    return x, y, participant_ids, labels
+    return x, y, participant_ids, y
 
 def format_open_source_data(data_path):
-    x, y, subject_ids, labels = retrieve_open_source_data(data_path)
+    x, y, subject_ids, labels = retrieve_open_source_data(data_path, time_interval = 1, fs = 128)
     print(f"Original shape of X: {x.shape}")
     
     # Flatten the data for scikit learn model
@@ -150,6 +170,52 @@ def combine_home_tested_data(eeg_df, gaze_df, nback_df, window_size = '1s'):
 
     return combined_df
 
+def create_main_eeg_dataset(open_source_path, home_tested_path):
+    x_open_source, y_open_source, open_source_subject_ids, _ = retrieve_open_source_data(open_source_path, time_interval = 1, fs = 128)
+
+    # Isolate the 8 channels that match home_tested_data
+    target_channel_indices = [4, 29, 1, 0, 12, 21, 16, 17]
+    x_open_source_8channels = x_open_source[:, target_channel_indices, :]
+
+    # Calculate the mean of 128 time steps
+    x_open_source_features = np.mean(x_open_source_8channels, axis = 2)
+
+    # Retrieve and format home tested data
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
+    combined_home_tested_data = combine_home_tested_data(eeg_df, gaze_df, nback_df)
+
+    eeg_cols = [f'EEG_Channel_{i}' for i in range(8)]
+    x_home_features = combined_home_tested_data[eeg_cols].values
+
+    # Convert Reaction time to binary (1 = slow, 0 = fast)
+    y_home_tested_data_raw = combined_home_tested_data['Reaction Time (Correct Targets)']
+    median_reaction_time = y_home_tested_data_raw.median()
+    y_home_tested_data = (y_home_tested_data_raw > median_reaction_time).astype(int).values
+    home_subject_ids = ['Home_User'] * len(y_home_tested_data)
+
+    # Merge datasets
+    x_combined = np.vstack((x_open_source_features, x_home_features))
+    y_combined = np.concatenate((y_open_source, y_home_tested_data))
+
+    # Merge subject IDs
+    combined_subject_ids = np.concatenate((open_source_subject_ids, home_subject_ids))
+
+    print(f"Main Dataset X shape: {x_combined.shape}")
+    print(f"Main Dataset Y shape: {y_combined.shape}")
+
+    # Shuffle data
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+    train_index, test_index = next(gss.split(x_combined, y_combined, groups=combined_subject_ids))
+    
+    x_train = x_combined[train_index]
+    x_test = x_combined[test_index]
+    y_train = y_combined[train_index]
+    y_test = y_combined[test_index]
+    
+    # Split for training
+    x_train, x_test, y_train, y_test = train_test_split(x_combined, y_combined, test_size=0.2, random_state=42)
+    
+    return x_train, x_test, y_train, y_test
 
 def gaze_data(file):
     data = pd.read_csv(file)
