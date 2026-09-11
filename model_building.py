@@ -1,11 +1,9 @@
-# Future note: Find out which type of regression is best for this, likely logistric regression as we will be using classification
-# Note: Logistic Regression used for prototype
-# An Artificial Neural Network will be used in the future
+# Artificial Neural Network is used for
 from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.preprocessing import StandardScaler
-from sklearn.utils.class_weight import compute_class_weight
+from sklearn.neural_network import MLPClassifier
 
 import joblib
 import numpy as np
@@ -62,36 +60,23 @@ def open_source_data_ml_model(data_path):
     x_train_scaled = scaler.fit_transform(x_train)
     x_test_scaled = scaler.transform(x_test)
 
-    # Calculate class weights
-    classes = np.unique(y_train) # Required for partial fit technique
-    weights = compute_class_weight('balanced', classes = classes, y = y_train)
-    class_weight_dictionary = dict(zip(classes, weights))
-
-
     # Train the Logistic Regression classifier, configure hyperparameters
-    classifier = SGDClassifier(
-        loss = 'log_loss', # Logistic Regression model
-        penalty = 'l2', # Regularisation technique
-        alpha = 1, # Increase regularisation to prevent overfitting
-        class_weight = class_weight_dictionary, # Adjust data if you don't have an even amount of data
-        random_state = 42, # Prevent too much data input
+    classifier = MLPClassifier(
+        hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
+        activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
+        solver = 'adam',
+        max_iter = 50, # No of epochs (iterations)
+        random_state = 42,
+        verbose = True # Automatically print each iterations progress        
         )
 
-    epochs = 3 # Number of iterations
+    classifier.fit(x_train_scaled, y_train)
 
-    print("Training started, this may take a few minutes")
-    for epoch in range(epochs):
-        # One iteration (epoch)
-        classifier.partial_fit(x_train_scaled, y_train, classes = classes)
-
-        # give accuracy of each epoch
-        training_accuracy = classifier.score(x_train_scaled, y_train)
-        print(f"Epoch {epoch + 1}/{epochs} Complete. Accuracy: {training_accuracy * 100:.2f}%")
-
+    # Evaluate the model
     testing_pred_y = classifier.predict(x_test_scaled)
     accuracy = accuracy_score(y_test, testing_pred_y)
 
-    print(f"\nFinal Model Accuracy: {accuracy * 100:.2f}%")
+    print(f"Model Accuracy: {accuracy * 100:.2f}%")
     print(classification_report(y_test, testing_pred_y))
 
     # Save model
