@@ -1,15 +1,15 @@
-# Future note: Find out which type of regression is best for this, likely logistric regression as we will be using classification
-# Note: Logistic Regression used for prototype
-# An Artificial Neural Network will be used in the future
+# Artificial Neural Network is used for
 from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.preprocessing import StandardScaler
+from sklearn.neural_network import MLPClassifier
+from imblearn.under_sampling import RandomUnderSampler
 
 import joblib
 import numpy as np
 
-from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data
+from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
@@ -50,8 +50,8 @@ def home_tested_data_ml_model(data_path):
     print(classification_report(y_test, testing_pred_y))
 
 
-def open_source_data_ml_model(data_path):
-    x_train, x_test, y_train, y_test = format_open_source_data(data_path)
+def open_source_data_ml_model(open_source_path, home_tested_path):
+    x_train, x_test, y_train, y_test = create_main_eeg_dataset(open_source_path, home_tested_path)
 
     # Flatten the tables to 1D
     y_train = np.ravel(y_train)
@@ -61,14 +61,17 @@ def open_source_data_ml_model(data_path):
     x_train_scaled = scaler.fit_transform(x_train)
     x_test_scaled = scaler.transform(x_test)
 
+    rus = RandomUnderSampler(random_state=42)
+    x_train_scaled, y_train = rus.fit_resample(x_train_scaled, y_train)
+
     # Train the Logistic Regression classifier, configure hyperparameters
-    classifier = LogisticRegression(
-        C = 0.1, # Increase regularisation
-        penalty = 'l2', # Regularisation technique
-        solver = 'lbfgs',
-        class_weight = 'balanced', # Adjust data if you don't have an even amount of data
-        max_iter=1000, # Prevent too much data input
-        
+    classifier = MLPClassifier(
+        hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
+        activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
+        solver = 'adam',
+        max_iter = 500, # No of epochs (iterations)
+        random_state = 42,
+        verbose = True # Automatically print each iterations progress 
         )
 
     classifier.fit(x_train_scaled, y_train)
@@ -81,8 +84,8 @@ def open_source_data_ml_model(data_path):
     print(classification_report(y_test, testing_pred_y))
 
     # Save model
-    joblib.dump(classifier, 'models/open_source_model.pkl')
-    joblib.dump(scaler, 'models/scaler.pkl')
+    joblib.dump(classifier, 'models/master_eeg_model.pkl')
+    joblib.dump(scaler, 'models/master_scaler.pkl')
     
 # Call pre trained model and run data through it
 def train_pre_trained_open_source_classififer(data_path):
@@ -120,8 +123,8 @@ def gaze_classifier(file):
 if __name__ == "__main__":
     # Evaluate model performance
     # home_tested_data_ml_model('data/home_tested_data/23_07_2026_Test')
-    # open_source_data_ml_model('data/open_source_data/sam_40_dataset/raw_data')
-    train_pre_trained_open_source_classififer('data/open_source_data/sam_40_dataset/raw_data')
+    open_source_data_ml_model('data/open_source_data/sam_40_dataset/raw_data', 'data/home_tested_data/23_07_2026_Test')
+    # train_pre_trained_open_source_classififer('data/open_source_data/sam_40_dataset/raw_data')
 
     # eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data('home_tested_data/23_07_2026_Test')
 
