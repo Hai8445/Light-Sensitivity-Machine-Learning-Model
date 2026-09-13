@@ -1,3 +1,4 @@
+# Each new dataset will require a new retrieve and format function 
 import pandas as pd
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
 from data_cleaning.data_cleaning import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels
@@ -7,6 +8,7 @@ import os
 import scipy.io as sci
 import numpy as np
 import csv
+from pathlib import Path
 
 
 
@@ -170,6 +172,28 @@ def combine_home_tested_data(eeg_df, gaze_df, nback_df, window_size = '1s'):
 
     return combined_df
 
+def load_clare_dataset(file_path, eeg_cols = None, fs = 250):
+    clare_path = Path(file_path)
+    csv_files = list(clare_path.glob('*.csv'))
+
+    processed_data = []
+    for file in csv_files:
+        df = pd.read_csv(file)
+        df = interpolate_missing_values(df)
+
+        if eeg_cols is None:
+            eeg_cols = [col for col in ['F3', 'F4', 'Fz', 'Cz', 'P3', 'P4', 'Pz', 'Oz'] if col in df.columns]
+
+        if eeg_cols:
+            df = process_eeg_channels(df, eeg_column = eeg_cols, fs = fs)
+
+        df['dataset_source'] = 'clare'
+        processed_data.append(df)
+    if processed_data:
+        combined_clare_df = pd.concat(processed_data, ignore_index=True)
+        return combined_clare_df
+    else:
+        return pd.DataFrame()
 def create_main_eeg_dataset(open_source_path, home_tested_path):
     x_open_source, y_open_source, open_source_subject_ids, _ = retrieve_open_source_data(open_source_path, time_interval = 1, fs = 128)
 

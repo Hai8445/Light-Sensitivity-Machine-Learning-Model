@@ -4,6 +4,7 @@ from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.preprocessing import StandardScaler
 from sklearn.neural_network import MLPClassifier
+from imblearn.under_sampling import RandomUnderSampler
 
 import joblib
 import numpy as np
@@ -60,12 +61,15 @@ def open_source_data_ml_model(open_source_path, home_tested_path):
     x_train_scaled = scaler.fit_transform(x_train)
     x_test_scaled = scaler.transform(x_test)
 
+    rus = RandomUnderSampler(random_state=42)
+    x_train_scaled, y_train = rus.fit_resample(x_train_scaled, y_train)
+
     # Train the Logistic Regression classifier, configure hyperparameters
     classifier = MLPClassifier(
         hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
         activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
         solver = 'adam',
-        max_iter = 1, # No of epochs (iterations)
+        max_iter = 500, # No of epochs (iterations)
         random_state = 42,
         verbose = True # Automatically print each iterations progress 
         )
