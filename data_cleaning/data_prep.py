@@ -149,21 +149,22 @@ def load_home_tested_data(folder_path):
 
     return eeg_df, ecg_df, gaze_df, labels
 
-def combine_home_tested_data(eeg_df, gaze_df, nback_df, window_size = '1s'):
+def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1s'):
     # Set the datetime column
     eeg_df = eeg_df.set_index('datetime').sort_index()
     gaze_df = gaze_df.set_index('datetime').sort_index()
     nback_df = nback_df.set_index('datetime').sort_index()
+    ecg_df['datetime'] = pd.to_datetime(ecg_df['lsl_time'], unit='s') # Ensure format matches
+    ecg_df = ecg_df.set_index('datetime').sort_index()
 
     # Resample to 1 second time averages - compresses 250Hz data and 60Hz data into 1Hz
     eeg_resampled = eeg_df.resample(window_size).mean()
     gaze_resampled = gaze_df.resample(window_size).mean()
-
+    ecg_resampled = ecg_df[['ekg_mv']].resample(window_size).mean()
     nback_resampled = nback_df[['Reaction Time (Correct Targets)']].resample(window_size).mean()
 
     # Combine the data features
-    combined_df = pd.concat([eeg_resampled, gaze_resampled, nback_resampled], axis = 1)
-
+    combined_df = pd.concat([eeg_resampled, ecg_resampled, gaze_resampled, nback_resampled], axis=1)
     # Fill in missing N-back data
     # Drop rows with missing EEG or Gaze data
 
@@ -172,30 +173,172 @@ def combine_home_tested_data(eeg_df, gaze_df, nback_df, window_size = '1s'):
 
     return combined_df
 
-def load_clare_dataset(file_path, eeg_cols = None, fs = 250):
+def load_clare_dataset(file_path, fs = 250):
     clare_path = Path(file_path)
-    csv_files = list(clare_path.glob('*.csv'))
 
-    processed_data = []
-    for file in csv_files:
-        df = pd.read_csv(file)
-        df = interpolate_missing_values(df)
-
-        if eeg_cols is None:
-            eeg_cols = [col for col in ['F3', 'F4', 'Fz', 'Cz', 'P3', 'P4', 'Pz', 'Oz'] if col in df.columns]
-
-        if eeg_cols:
-            df = process_eeg_channels(df, eeg_column = eeg_cols, fs = fs)
-
-        df['dataset_source'] = 'clare'
-        processed_data.append(df)
-    if processed_data:
-        combined_clare_df = pd.concat(processed_data, ignore_index=True)
-        return combined_clare_df
-    else:
+    eeg_path = clare_path / "EEG"
+    if not eeg_path.exists():
         return pd.DataFrame()
-def create_main_eeg_dataset(open_source_path, home_tested_path):
-    x_open_source, y_open_source, open_source_subject_ids, _ = retrieve_open_source_data(open_source_path, time_interval = 1, fs = 128)
+    
+    subjects = [d.name for d in (clare_path / "EEG").iterdir() if d.is_dir()]
+
+    all_subject_data = []
+
+    for subject_id in subjects:
+        subject_dfs = []
+
+        data_paths = {
+            'EEG': clare_path / "EEG" / subject_id,
+            'Gaze': clare_path / "Gaze" / subject_id,
+            'ECG': clare_path / "ECG" / subject_id,
+            'EDA': clare_path / "EDA" / subject_id
+        }
+
+        for name, path in data_paths.items():
+            if not path.exists():
+                continue
+
+            # Find "experimental" files
+            files = list(path.glob("*exp*.csv"))
+            data = []
+
+            for file in files:
+                try:
+                    df = pd.read_csv(file)
+                except pd.errors.EmptyDataError:
+                    continue
+
+                if 'Timestamp' in df.columns:
+                    df['Second'] = df['Timestamp'].astype(int)
+                    
+
+                    if name == 'EEG':
+                        df = interpolate_missing_values(df)
+                        available_cols = [c for c in ['TP9', 'AF7', 'AF8', 'TP10'] if c in df.columns]
+                        if available_cols:
+                            df = process_eeg_channels(df, eeg_column = available_cols, fs = fs)
+
+                    # Group by second (time) index to compress high frequency data to 1Hz
+                    df_1hz = df.groupby('Second').mean().reset_index()
+                    data.append(df_1hz)
+
+            if data:
+                combined_data = pd.concat(data, ignore_index = True)
+                combined_data = combined_data.rename(columns = {c: f"{mod}_{c}" for c in combined_data.columns if c != 'Second'})
+                subject_dfs.append(combined_data)
+
+        # Merge all data on to the Second index
+        if subject_dfs:
+            subject = subject_dfs[0]
+            for i in range(1, len(subject_dfs)):
+                subject = pd.merge(subject, subject_dfs[i], on = 'Second', how = 'inner')
+
+            subject['Participant ID'] = subject_id
+            # Label extraction 
+
+            label_file = clare_path / "Labels" / f"{subject_id}.csv"
+            if label_file.exists():
+                label_df = pd.read_csv(label_file)
+                
+                # Assuming the file is just sequential cognitive levels per row/second
+                # Take the mean cognitive load across the 4 levels for that second
+                if len(label_df.columns) == 4: 
+                    mean_levels = label_df.mean(axis=1)
+                    
+                    # Ensure label length matches the merged sensor data length
+                    min_len = min(len(subject_master), len(mean_levels))
+                    subject_master = subject_master.iloc[:min_len].copy()
+                    
+                    # 1 if cognitive load is above median, 0 if below
+                    median_level = mean_levels.median()
+                    binary_labels = (mean_levels[:min_len] > median_level).astype(int).values
+                    
+                    subject_master['Binary_Label'] = binary_labels
+                else:
+                    # Fallback if label structure is unexpected
+                    subject_master['Binary_Label'] = 0 
+            else:
+                # Fallback if label file is missing
+                subject_master['Binary_Label'] = 0
+
+            all_subject_data.append(subject_master)
+
+        if all_subject_data:
+            return pd.concat(all_subject_data, ignore_index = True)
+        else:
+            return pd.DataFrame()
+    
+def create_main_dataset(clare_path, home_tested_path):
+    # Retrieve clare data
+    clare_df = load_clare_dataset(clare_path)
+    clare_features = []
+    for index, row in clare_df.iterrows():
+        feature_vector = [
+            0, 0, 0, 0, 0, 0, 0, 0, # Missing Home EEG (F3, F4, etc.)
+            row.get('EEG_TP9_filtered', 0), row.get('EEG_AF7_filtered', 0), row.get('EEG_AF8_filtered', 0), row.get('EEG_TP10_filtered', 0),
+            row.get('Gaze_ET_GazeLeftx', 0), row.get('Gaze_ET_GazeLefty', 0), row.get('Gaze_ET_PupilLeft', 0), row.get('Gaze_ET_PupilRight', 0), 
+            row.get('EDA_GSR Conductance CAL', 0),
+            row.get('ECG_ECG LA-RA CAL', 0)  
+        ]
+        clare_features.append(feature_vector)
+
+    x_clare = np.array(clare_features)
+    y_clare = clare_df['Binary_Label'].values
+    clare_ids = clare_df['Participant ID'].values
+
+    # Retrieve and format home tested data
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
+    combined_home_tested_data = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
+
+    home_tested_data_features = []
+    for index, row in combined_home_tested_data.iterrows():
+        feature_vector = [
+            row.get('EEG_Channel_0', 0), row.get('EEG_Channel_1', 0), row.get('EEG_Channel_2', 0), row.get('EEG_Channel_3', 0),
+            row.get('EEG_Channel_4', 0), row.get('EEG_Channel_5', 0), row.get('EEG_Channel_6', 0), row.get('EEG_Channel_7', 0),
+            0, 0, 0, 0, # Missing CLARE EEG (TP9, AF7, AF8, TP10)
+            row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0), row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
+            row.get('ekg_mv', 0), # Placeholder for ECG (Needs to be added to combine_home_tested_data)
+            0  # Missing EDA in home dataset
+        ]
+
+        home_tested_data_features.append(feature_vector)
+
+    x_home_features = np.array(home_tested_data_features)
+
+    # Convert Reaction time to binary (1 = slow, 0 = fast)
+    # Home tested data labels
+    y_home_tested_data_raw = combined_home_tested_data['Reaction Time (Correct Targets)']
+    median_reaction_time = y_home_tested_data_raw.median()
+    y_home_tested_data = (y_home_tested_data_raw > median_reaction_time).astype(int).values
+    home_subject_ids = ['Home_User'] * len(y_home_tested_data)
+
+    # Merge and shuffle datasets
+    x_combined = np.vstack((x_clare, x_home_features))
+    y_combined = np.concatenate((y_clare, y_home_tested_data))
+    combined_subject_ids = np.concatenate((clare_ids, home_subject_ids))
+
+    print(f"Main Dataset X shape: {x_combined.shape}")
+    print(f"Main Dataset Y shape: {y_combined.shape}")
+
+    # Shuffle data
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+    train_index, test_index = next(gss.split(x_combined, y_combined, groups = combined_subject_ids))
+    
+    # x_train = x_combined[train_index]
+    # x_test = x_combined[test_index]
+    # y_train = y_combined[train_index]
+    # y_test = y_combined[test_index]
+    
+    # # Split for training
+    # x_train, x_test, y_train, y_test = train_test_split(x_combined, y_combined, test_size=0.2, random_state=42)
+    
+    # return x_train, x_test, y_train, y_test
+
+    return x_combined[train_index], x_combined[test_index], y_combined[train_index], y_combined[test_index]
+
+def create_main_eeg_dataset(clare_path, home_tested_path):
+
+    x_open_source, y_open_source, open_source_subject_ids, _ = retrieve_open_source_data(clare_path, time_interval = 1, fs = 128)
 
     # Isolate the 8 channels that match home_tested_data
     target_channel_indices = [4, 29, 1, 0, 12, 21, 16, 17]

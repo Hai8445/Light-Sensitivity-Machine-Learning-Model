@@ -1,4 +1,3 @@
-# Artificial Neural Network is used for
 from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.metrics import accuracy_score, classification_report
@@ -9,7 +8,7 @@ from imblearn.under_sampling import RandomUnderSampler
 import joblib
 import numpy as np
 
-from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset
+from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
@@ -50,7 +49,44 @@ def home_tested_data_ml_model(data_path):
     print(classification_report(y_test, testing_pred_y))
 
 
-def open_source_data_ml_model(open_source_path, home_tested_path):
+def open_source_data_ml_model(clare_path, home_tested_path):
+    x_train, x_test, y_train, y_test = create_main_dataset(clare_path, home_tested_path)
+
+    # Flatten the tables to 1D
+    y_train = np.ravel(y_train)
+    y_test = np.ravel(y_test)
+
+    scaler = StandardScaler()
+    x_train_scaled = scaler.fit_transform(x_train)
+    x_test_scaled = scaler.transform(x_test)
+
+    rus = RandomUnderSampler(random_state=42)
+    x_train_scaled, y_train = rus.fit_resample(x_train_scaled, y_train)
+
+    # Train the Logistic Regression classifier, configure hyperparameters
+    classifier = MLPClassifier(
+        hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
+        activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
+        solver = 'adam',
+        max_iter = 500, # No of epochs (iterations)
+        random_state = 42,
+        verbose = True # Automatically print each iterations progress 
+        )
+
+    classifier.fit(x_train_scaled, y_train)
+
+    # Evaluate the model
+    testing_pred_y = classifier.predict(x_test_scaled)
+    accuracy = accuracy_score(y_test, testing_pred_y)
+
+    print(f"Model Accuracy: {accuracy * 100:.2f}%")
+    print(classification_report(y_test, testing_pred_y))
+
+    # Save model
+    joblib.dump(classifier, 'models/master_data_model.pkl')
+    joblib.dump(scaler, 'models/master_data_scaler.pkl')
+
+def open_source_eeg_data_ml_model(open_source_path, home_tested_path):
     x_train, x_test, y_train, y_test = create_main_eeg_dataset(open_source_path, home_tested_path)
 
     # Flatten the tables to 1D
@@ -121,10 +157,16 @@ def gaze_classifier(file):
 # model = gaze_classifier("home_tested_data/P1_S1_C1_Standard_BlockA_V1_2026-08-11_GAZE_TRACKING(Continuous_Gaze_Stream).csv")
 
 if __name__ == "__main__":
+    # Data paths 
+    clare_dataset_path = 'data/open_source_data/CLARE_dataset'
+    home_dataset_path = 'data/home_tested_data/23_07_2026_Test'
+    sam_40_dataset_path = 'data/open_source_data/sam_40_dataset/raw_data'
     # Evaluate model performance
-    # home_tested_data_ml_model('data/home_tested_data/23_07_2026_Test')
-    open_source_data_ml_model('data/open_source_data/sam_40_dataset/raw_data', 'data/home_tested_data/23_07_2026_Test')
-    # train_pre_trained_open_source_classififer('data/open_source_data/sam_40_dataset/raw_data')
+    # home_tested_data_ml_model(home_tested_path)
+    # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
+    open_source_data_ml_model(clare_dataset_path, home_dataset_path)
+    
+    # train_pre_trained_open_source_classififer(sam_40_dataset_path)
 
     # eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data('home_tested_data/23_07_2026_Test')
 
