@@ -12,7 +12,7 @@ from data_cleaning.data_prep import gaze_data, format_open_source_data, load_hom
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
-    combined_df = combine_home_tested_data(eeg_df, gaze_df, nback_df)
+    combined_df = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
 
     # Define features
     x = combined_df.drop(columns = ['Reaction Time (Correct Targets)'])

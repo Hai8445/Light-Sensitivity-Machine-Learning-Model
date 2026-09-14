@@ -58,8 +58,8 @@ def butterworth_highpass(eda_data, cutoff = 0.05, fs = 30, order = 4):
 def process_eeg_channels(data, eeg_column = eeg_channels, fs = 256.1, order = 4):
     nyquist_f = fs / 2
     low = 0.4 / nyquist_f
-    high = 128 / nyquist_f
-
+    high = min(128, nyquist_f - 0.1) / nyquist_f
+    
     b_band, a_band = scipy.signal.butter(order, [low, high], btype = 'band')
     # Notch filter setup
     notch_freq = 60 / nyquist_f

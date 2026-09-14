@@ -95,7 +95,7 @@ def format_open_source_data(data_path):
 
 #     return x_train, x_test, y_train, y_test
 def load_home_tested_data(folder_path):
-    brainflow_file = glob.glob(os.path.join(folder_path, "BrainFlow*.csv"))[0]
+    brainflow_file = glob.glob(os.path.join(folder_path, "*BrainFlow*.csv"))[0]
     ekg_file = glob.glob(os.path.join(folder_path, "*ekg*.csv"))[0]
     gaze_file = glob.glob(os.path.join(folder_path, "*GAZE_TRACKING*.csv"))[0]
     nback_file = glob.glob(os.path.join(folder_path, "*SUMMARY*NBACK_raw*.csv"))[0]
@@ -173,7 +173,7 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
 
     return combined_df
 
-def load_clare_dataset(file_path, fs = 250):
+def load_clare_dataset(file_path, fs = 256):
     clare_path = Path(file_path)
 
     eeg_path = clare_path / "EEG"
@@ -224,7 +224,7 @@ def load_clare_dataset(file_path, fs = 250):
 
             if data:
                 combined_data = pd.concat(data, ignore_index = True)
-                combined_data = combined_data.rename(columns = {c: f"{mod}_{c}" for c in combined_data.columns if c != 'Second'})
+                combined_data = combined_data.rename(columns = {c: f"{name}_{c}" for c in combined_data.columns if c != 'Second'})
                 subject_dfs.append(combined_data)
 
         # Merge all data on to the Second index
@@ -246,27 +246,27 @@ def load_clare_dataset(file_path, fs = 250):
                     mean_levels = label_df.mean(axis=1)
                     
                     # Ensure label length matches the merged sensor data length
-                    min_len = min(len(subject_master), len(mean_levels))
-                    subject_master = subject_master.iloc[:min_len].copy()
+                    min_len = min(len(subject), len(mean_levels))
+                    subject = subject.iloc[:min_len].copy()
                     
                     # 1 if cognitive load is above median, 0 if below
                     median_level = mean_levels.median()
                     binary_labels = (mean_levels[:min_len] > median_level).astype(int).values
                     
-                    subject_master['Binary_Label'] = binary_labels
+                    subject['Binary_Label'] = binary_labels
                 else:
                     # Fallback if label structure is unexpected
-                    subject_master['Binary_Label'] = 0 
+                    subject['Binary_Label'] = 0 
             else:
                 # Fallback if label file is missing
-                subject_master['Binary_Label'] = 0
+                subject['Binary_Label'] = 0
 
-            all_subject_data.append(subject_master)
+            all_subject_data.append(subject)
 
-        if all_subject_data:
-            return pd.concat(all_subject_data, ignore_index = True)
-        else:
-            return pd.DataFrame()
+    if all_subject_data:
+        return pd.concat(all_subject_data, ignore_index = True)
+    else:
+        return pd.DataFrame()
     
 def create_main_dataset(clare_path, home_tested_path):
     # Retrieve clare data
@@ -320,6 +320,16 @@ def create_main_dataset(clare_path, home_tested_path):
     print(f"Main Dataset X shape: {x_combined.shape}")
     print(f"Main Dataset Y shape: {y_combined.shape}")
 
+    # drop any row with NaNs before splitting.
+    valid_mask = ~np.isnan(x_combined).any(axis=1)
+    dropped = (~valid_mask).sum()
+    if dropped:
+        print(f"Dropping {dropped} rows with NaN features")
+
+    x_combined = x_combined[valid_mask]
+    y_combined = y_combined[valid_mask]
+    combined_subject_ids = combined_subject_ids[valid_mask]
+
     # Shuffle data
     gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
     train_index, test_index = next(gss.split(x_combined, y_combined, groups = combined_subject_ids))
@@ -349,7 +359,7 @@ def create_main_eeg_dataset(clare_path, home_tested_path):
 
     # Retrieve and format home tested data
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
-    combined_home_tested_data = combine_home_tested_data(eeg_df, gaze_df, nback_df)
+    combined_home_tested_data = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
 
     eeg_cols = [f'EEG_Channel_{i}' for i in range(8)]
     x_home_features = combined_home_tested_data[eeg_cols].values
