@@ -58,9 +58,13 @@ def open_source_data_ml_model(clare_path, home_tested_path):
     y_train = np.ravel(y_train)
     y_test = np.ravel(y_test)
 
+    imputer = SimpleImputer(strategy = 'mean')
+    x_train_imputed = imputer.fit_transform(x_train)
+    x_test_imputed = imputer.fit_transform(x_test)
+
     scaler = StandardScaler()
-    x_train_scaled = scaler.fit_transform(x_train)
-    x_test_scaled = scaler.transform(x_test)
+    x_train_scaled = scaler.fit_transform(x_train_imputed)
+    x_test_scaled = scaler.transform(x_test_imputed)
 
     rus = RandomUnderSampler(random_state=42)
     x_train_scaled, y_train = rus.fit_resample(x_train_scaled, y_train)
