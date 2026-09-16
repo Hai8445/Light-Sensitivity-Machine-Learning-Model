@@ -62,7 +62,7 @@ def process_eeg_channels(data, eeg_column = eeg_channels, fs = 256.1, order = 4)
     
     b_band, a_band = scipy.signal.butter(order, [low, high], btype = 'band')
     # Notch filter setup
-    # Might need to change 50 to 60, due to data being recorded in UK mains rather than US
+    # Changed from 60 to 50, due to data being recorded in UK mains rather than US
     notch_freq = 50 / nyquist_f
     b_notch, a_notch = scipy.signal.iirnotch(notch_freq, 30)
 

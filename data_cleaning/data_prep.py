@@ -169,7 +169,11 @@ def eeg_band_power_features(df, channels, fs, window = '1s', group_col = None):
         row = {}
         for channel in channels:
             if channel in window_df.columns:
-                band_powers = compute_band_powers(window_df[channel].values, fs = fs)
+                channel_data = window_df[channel].dropna()
+                if len(channel_data) == 0:
+                    band_powers = {band: np.nan for band in band_names}
+                else:
+                    band_powers = compute_band_powers(channel_data.values, fs = fs)
             else:
                 band_powers = {band: 0 for band in band_names}
 
@@ -321,15 +325,31 @@ def create_main_dataset(clare_path, home_tested_path):
     # Retrieve clare data
     clare_df = load_clare_dataset(clare_path)
     clare_features = []
+
+    bands = ['delta', 'theta', 'alpha', 'beta', 'gamma']
+    clare_channels = ['TP9', 'AF7', 'AF8', 'TP10']
+    home_channels = [f'Channel_{i}' for i in range(8)]
     for index, row in clare_df.iterrows():
-        feature_vector = [
-            np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan,
-            row.get('EEG_TP9_filtered_alpha', 0), row.get('EEG_AF7_filtered_alpha', 0), row.get('EEG_AF8_filtered_alpha', 0), row.get('EEG_TP10_filtered_alpha', 0),
-            row.get('Gaze_ET_GazeLeftx', 0), row.get('Gaze_ET_GazeLefty', 0), row.get('Gaze_ET_PupilLeft', 0), row.get('Gaze_ET_PupilRight', 0), 
+        feature_vector = [np.nan] * 40
+        for channel in clare_channels:
+            for band in bands:
+                feature_vector.append(row.get(f'EEG_{channel}_filtered_{band}', 0))
+
+        feature_vector.extend([
+            row.get('Gaze_ET_GazeLeftx', 0), row.get('Gaze_ET_GazeLefty', 0), 
+            row.get('Gaze_ET_PupilLeft', 0), row.get('Gaze_ET_PupilRight', 0), 
             row.get('EDA_GSR Conductance CAL', 0),
-            row.get('ECG_ECG LA-RA CAL', 0)  
-        ]
+            row.get('ECG_ECG LA-RA CAL', 0)
+        ])
         clare_features.append(feature_vector)
+        # feature_vector = [
+        #     np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan,
+        #     row.get('EEG_TP9_filtered_alpha', 0), row.get('EEG_AF7_filtered_alpha', 0), row.get('EEG_AF8_filtered_alpha', 0), row.get('EEG_TP10_filtered_alpha', 0),
+        #     row.get('Gaze_ET_GazeLeftx', 0), row.get('Gaze_ET_GazeLefty', 0), row.get('Gaze_ET_PupilLeft', 0), row.get('Gaze_ET_PupilRight', 0), 
+        #     row.get('EDA_GSR Conductance CAL', 0),
+        #     row.get('ECG_ECG LA-RA CAL', 0)  
+        # ]
+        # clare_features.append(feature_vector)
 
     x_clare = np.array(clare_features)
     y_clare = clare_df['Binary_Label'].values
@@ -341,14 +361,26 @@ def create_main_dataset(clare_path, home_tested_path):
 
     home_tested_data_features = []
     for index, row in combined_home_tested_data.iterrows():
-        feature_vector = [
-            row.get('EEG_Channel_0_filtered_alpha', 0), row.get('EEG_Channel_1_filtered_alpha', 0), row.get('EEG_Channel_2_filtered_alpha', 0), row.get('EEG_Channel_3_filtered_alpha', 0),
-            row.get('EEG_Channel_4_filtered_alpha', 0), row.get('EEG_Channel_5_filtered_alpha', 0), row.get('EEG_Channel_6_filtered_alpha', 0), row.get('EEG_Channel_7_filtered_alpha', 0),
-            np.nan, np.nan, np.nan, np.nan,
-            row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0), row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
+        feature_vector = []
+        for channel in home_channels:
+            for band in bands:
+                feature_vector.append(row.get(f'EEG_{channel}_filtered_{band}', 0))
+        feature_vector.extend([np.nan] * 20)
+
+        feature_vector.extend([
+            row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0), 
+            row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
             np.nan,  # Missing EDA in home dataset
-            row.get('ekg_mv', 0), # Placeholder for ECG
-        ]
+            row.get('ekg_mv', 0) # Home ECG
+        ])
+        # feature_vector = [
+        #     row.get('EEG_Channel_0_filtered_alpha', 0), row.get('EEG_Channel_1_filtered_alpha', 0), row.get('EEG_Channel_2_filtered_alpha', 0), row.get('EEG_Channel_3_filtered_alpha', 0),
+        #     row.get('EEG_Channel_4_filtered_alpha', 0), row.get('EEG_Channel_5_filtered_alpha', 0), row.get('EEG_Channel_6_filtered_alpha', 0), row.get('EEG_Channel_7_filtered_alpha', 0),
+        #     np.nan, np.nan, np.nan, np.nan,
+        #     row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0), row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
+        #     np.nan,  # Missing EDA in home dataset
+        #     row.get('ekg_mv', 0), # Placeholder for ECG
+        # ]
         home_tested_data_features.append(feature_vector)
 
     x_home_features = np.array(home_tested_data_features)

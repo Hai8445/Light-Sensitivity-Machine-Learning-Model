@@ -58,9 +58,10 @@ def open_source_data_ml_model(clare_path, home_tested_path):
     y_train = np.ravel(y_train)
     y_test = np.ravel(y_test)
 
-    imputer = SimpleImputer(strategy = 'mean')
+    imputer = SimpleImputer(strategy = 'mean', keep_empty_features = True)
     x_train_imputed = imputer.fit_transform(x_train)
-    x_test_imputed = imputer.fit_transform(x_test)
+    # Data is already fit
+    x_test_imputed = imputer.transform(x_test)
 
     scaler = StandardScaler()
     x_train_scaled = scaler.fit_transform(x_train_imputed)
@@ -72,7 +73,6 @@ def open_source_data_ml_model(clare_path, home_tested_path):
     # Train the Logistic Regression classifier, configure hyperparameters
     classifier = MLPClassifier(
         hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
-        alpha = 0.1,
         activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
         solver = 'adam',
         max_iter = 5000, # No of epochs (iterations)
@@ -170,7 +170,7 @@ if __name__ == "__main__":
     home_dataset_path = 'data/home_tested_data/23_07_2026_Test'
     sam_40_dataset_path = 'data/open_source_data/sam_40_dataset/raw_data'
     # Evaluate model performance
-    # home_tested_data_ml_model(home_tested_path)
+    # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
     open_source_data_ml_model(clare_dataset_path, home_dataset_path)
     
