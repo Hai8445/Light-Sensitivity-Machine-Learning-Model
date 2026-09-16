@@ -62,7 +62,8 @@ def process_eeg_channels(data, eeg_column = eeg_channels, fs = 256.1, order = 4)
     
     b_band, a_band = scipy.signal.butter(order, [low, high], btype = 'band')
     # Notch filter setup
-    notch_freq = 60 / nyquist_f
+    # Might need to change 50 to 60, due to data being recorded in UK mains rather than US
+    notch_freq = 50 / nyquist_f
     b_notch, a_notch = scipy.signal.iirnotch(notch_freq, 30)
 
     for col in eeg_column:
@@ -74,6 +75,34 @@ def process_eeg_channels(data, eeg_column = eeg_channels, fs = 256.1, order = 4)
 def z_score_normalisation(data):
     # Apply z-score scaling ()
     return (data - np.mean(data)) / np.std(data)
+
+def compute_band_powers(signal_data, fs, bands = None):
+    if bands is None:
+        # Frequency thresholds
+        # Nyquist frequency used for gamma
+        bands = {
+            'delta': (0.4, 4), 'theta': (4, 8), 'alpha': (8, 12), 'beta': (12, 31), 'gamma': (31, min(128, fs / 2 - 1))
+        }
+
+    signal_data = np.asarray(signal_data, dtype = float)
+    signal_data = signal_data[~np.isnan(signal_data)]
+
+    # If too few examples
+    if len(signal_data) < 8:
+        return {band: 0 for band in bands}
+
+    no_data_points = min(256, len(signal_data))
+    frequencies, power_sd = scipy.signal.welch(signal_data, fs = fs, nperseg = no_data_points)
+
+    band_powers = {}
+    for band, (low, high) in bands.items():
+        band_mask = (frequencies >= low) & (frequencies <= high)
+        if band_mask.any():
+            band_powers[band] = np.trapezoid(power_sd[band_mask], frequencies[band_mask])
+        else:
+            band_powers[band] = 0
+
+    return band_powers
 
 def user_specific_zscore_normalisation(data, user_col, signal_col):
     # Group by ID and apply normalisation

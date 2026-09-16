@@ -1,7 +1,7 @@
 # Each new dataset will require a new retrieve and format function 
 import pandas as pd
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
-from data_cleaning.data_cleaning import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels
+from data_cleaning.data_cleaning import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels, compute_band_powers
 
 import glob
 import os
@@ -40,7 +40,7 @@ def retrieve_open_source_data(data_location, time_interval = 1, fs = 128):
         matlab_data = sci.loadmat(file_path)
         raw_participant_data = matlab_data['Data']
 
-        participant_data = np.zeros_like(raw_participant_data)
+        participant_data = np.zeros_like(raw_participant_data, dtype = float)
 
         # Filter and normalise each brainwave channel
         for i in range(raw_participant_data.shape[0]):
@@ -82,8 +82,12 @@ def format_open_source_data(data_path):
     x_flattened = x.reshape(sample_size, -1)
     print(f"Flattened shape of X: {x_flattened.shape}")
     
-    x_train, x_test, y_train, y_test = train_test_split(x_flattened, labels, test_size=0.2, random_state=42)
-
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+    train_index, test_index = next(gss.split(x_flattened, labels, groups = subject_ids))
+ 
+    x_train, x_test = x_flattened[train_index], x_flattened[test_index]
+    y_train, y_test = np.array(labels)[train_index], np.array(labels)[test_index]
+ 
     return x_train, x_test, y_train, y_test
 
 # Split data into training and testing sets
@@ -149,7 +153,43 @@ def load_home_tested_data(folder_path):
 
     return eeg_df, ecg_df, gaze_df, labels
 
-def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1s'):
+
+def eeg_band_power_features(df, channels, fs, window = '1s', group_col = None):
+    band_names = ['delta', 'theta', 'alpha', 'beta', 'gamma']
+
+    if group_col is None:
+        groups = df.resample(window)
+    else:
+        groups = df.groupby(group_col)
+
+    rows = []
+    keys = []
+
+    for key, window_df in groups:
+        row = {}
+        for channel in channels:
+            if channel in window_df.columns:
+                band_powers = compute_band_powers(window_df[channel].values, fs = fs)
+            else:
+                band_powers = {band: 0 for band in band_names}
+
+            for band in band_names:
+                row[f'{channel}_{band}'] = band_powers[band]
+
+        rows.append(row)
+        keys.append(key)
+
+    result = pd.DataFrame(rows)
+
+    if group_col is not None:
+        result[group_col] = keys
+    else:
+        result.index = pd.DatetimeIndex(keys, name = df.index.name)
+
+    return result
+
+
+def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1s', eeg_fs = 256.1):
     # Set the datetime column
     eeg_df = eeg_df.set_index('datetime').sort_index()
     gaze_df = gaze_df.set_index('datetime').sort_index()
@@ -157,8 +197,11 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     ecg_df['datetime'] = pd.to_datetime(ecg_df['lsl_time'], unit='s') # Ensure format matches
     ecg_df = ecg_df.set_index('datetime').sort_index()
 
+    # Use Welch's method to resample EEG data
+    eeg_channels_filtered = [f'EEG_Channel_{i}_filtered' for i in range(8)]
+    eeg_resampled = eeg_band_power_features(eeg_df, eeg_channels_filtered, fs = eeg_fs, window = window_size)
+
     # Resample to 1 second time averages - compresses 250Hz data and 60Hz data into 1Hz
-    eeg_resampled = eeg_df.resample(window_size).mean()
     gaze_resampled = gaze_df.resample(window_size).mean()
     ecg_resampled = ecg_df[['ekg_mv']].resample(window_size).mean()
     nback_resampled = nback_df[['Reaction Time (Correct Targets)']].resample(window_size).mean()
@@ -169,11 +212,11 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     # Drop rows with missing EEG or Gaze data
 
     combined_df['Reaction Time (Correct Targets)'] = combined_df['Reaction Time (Correct Targets)'].ffill()
-    combined_df = combined_df.dropna(subset = ['EEG_Channel_0', 'gaze_x_norm', 'Reaction Time (Correct Targets)'])
+    combined_df = combined_df.dropna(subset = ['EEG_Channel_0_filtered_alpha', 'gaze_x_norm', 'Reaction Time (Correct Targets)'])
 
     return combined_df
 
-def load_clare_dataset(file_path, fs = 256):
+def load_clare_dataset(file_path, fs = 250):
     clare_path = Path(file_path)
 
     eeg_path = clare_path / "EEG"
@@ -217,9 +260,15 @@ def load_clare_dataset(file_path, fs = 256):
                         available_cols = [c for c in ['TP9', 'AF7', 'AF8', 'TP10'] if c in df.columns]
                         if available_cols:
                             df = process_eeg_channels(df, eeg_column = available_cols, fs = fs)
+                            filtered_cols = [f'{c}_filtered' for c in available_cols]
+                            df_1hz = eeg_band_power_features(df, filtered_cols, fs = fs, group_col = 'Second')
+                        else:
+                            df_1hz = df.groupby('Second').mean().reset_index()
 
                     # Group by second (time) index to compress high frequency data to 1Hz
-                    df_1hz = df.groupby('Second').mean().reset_index()
+                    else:
+                        df_1hz = df.groupby('Second').mean().reset_index()
+                        
                     data.append(df_1hz)
 
             if data:
@@ -274,8 +323,8 @@ def create_main_dataset(clare_path, home_tested_path):
     clare_features = []
     for index, row in clare_df.iterrows():
         feature_vector = [
-            0, 0, 0, 0, 0, 0, 0, 0, # Missing Home EEG (F3, F4, etc.)
-            row.get('EEG_TP9_filtered', 0), row.get('EEG_AF7_filtered', 0), row.get('EEG_AF8_filtered', 0), row.get('EEG_TP10_filtered', 0),
+            0, 0, 0, 0, 0, 0, 0, 0, # Missing Home EEG
+            row.get('EEG_TP9_filtered_alpha', 0), row.get('EEG_AF7_filtered_alpha', 0), row.get('EEG_AF8_filtered_alpha', 0), row.get('EEG_TP10_filtered_alpha', 0),
             row.get('Gaze_ET_GazeLeftx', 0), row.get('Gaze_ET_GazeLefty', 0), row.get('Gaze_ET_PupilLeft', 0), row.get('Gaze_ET_PupilRight', 0), 
             row.get('EDA_GSR Conductance CAL', 0),
             row.get('ECG_ECG LA-RA CAL', 0)  
@@ -293,14 +342,13 @@ def create_main_dataset(clare_path, home_tested_path):
     home_tested_data_features = []
     for index, row in combined_home_tested_data.iterrows():
         feature_vector = [
-            row.get('EEG_Channel_0', 0), row.get('EEG_Channel_1', 0), row.get('EEG_Channel_2', 0), row.get('EEG_Channel_3', 0),
-            row.get('EEG_Channel_4', 0), row.get('EEG_Channel_5', 0), row.get('EEG_Channel_6', 0), row.get('EEG_Channel_7', 0),
-            0, 0, 0, 0, # Missing CLARE EEG (TP9, AF7, AF8, TP10)
+            row.get('EEG_Channel_0_filtered_alpha', 0), row.get('EEG_Channel_1_filtered_alpha', 0), row.get('EEG_Channel_2_filtered_alpha', 0), row.get('EEG_Channel_3_filtered_alpha', 0),
+            row.get('EEG_Channel_4_filtered_alpha', 0), row.get('EEG_Channel_5_filtered_alpha', 0), row.get('EEG_Channel_6_filtered_alpha', 0), row.get('EEG_Channel_7_filtered_alpha', 0),
+            0, 0, 0, 0, # Missing CLARE EEG 
             row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0), row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
-            row.get('ekg_mv', 0), # Placeholder for ECG (Needs to be added to combine_home_tested_data)
-            0  # Missing EDA in home dataset
+            0,  # Missing EDA in home dataset
+            row.get('ekg_mv', 0), # Placeholder for ECG
         ]
-
         home_tested_data_features.append(feature_vector)
 
     x_home_features = np.array(home_tested_data_features)
@@ -323,9 +371,11 @@ def create_main_dataset(clare_path, home_tested_path):
     # drop any row with NaNs before splitting.
     valid_mask = ~np.isnan(x_combined).any(axis=1)
     dropped = (~valid_mask).sum()
+    undropped = (valid_mask).sum()
     if dropped:
-        print(f"Dropping {dropped} rows with NaN features")
-
+        print(f"Dropping {dropped} rows with NaN")
+    if undropped:
+        print(f"{undropped} valid rows in CLARE dataset")
     x_combined = x_combined[valid_mask]
     y_combined = y_combined[valid_mask]
     combined_subject_ids = combined_subject_ids[valid_mask]
@@ -383,15 +433,13 @@ def create_main_eeg_dataset(clare_path, home_tested_path):
     # Shuffle data
     gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
     train_index, test_index = next(gss.split(x_combined, y_combined, groups=combined_subject_ids))
-    
+
+    # Split for training
     x_train = x_combined[train_index]
     x_test = x_combined[test_index]
     y_train = y_combined[train_index]
     y_test = y_combined[test_index]
-    
-    # Split for training
-    x_train, x_test, y_train, y_test = train_test_split(x_combined, y_combined, test_size=0.2, random_state=42)
-    
+        
     return x_train, x_test, y_train, y_test
 
 def gaze_data(file):
