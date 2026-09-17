@@ -1,7 +1,7 @@
 # Each new dataset will require a new retrieve and format function 
 import pandas as pd
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
-from data_cleaning.data_cleaning import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels, compute_band_powers
+from data_cleaning.data_cleaning import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels, compute_band_powers, user_specific_zscore_normalisation
 
 import glob
 import os
@@ -148,6 +148,7 @@ def load_home_tested_data(folder_path):
     # Load Labels
     nback_df = pd.read_csv(nback_file)
     nback_df['datetime'] = pd.to_datetime(nback_df['UK Time'])
+    nback_df['Reaction Time (Correct Targets)'] = nback_df['Reaction Time (Correct Targets)'] - nback_df['task_time'] * 1000
     # Extract Labels we want to predict
     labels = nback_df[['datetime', 'Target vs Non-target Trial', 'Reaction Time (Correct Targets)']]
 
@@ -304,9 +305,12 @@ def load_clare_dataset(file_path, fs = 250):
                     
                     # 1 if cognitive load is above median, 0 if below
                     median_level = mean_levels.median()
-                    binary_labels = (mean_levels[:min_len] > median_level).astype(int).values
+                    second_labels = pd.DataFrame({
+                        'Second': np.arange(len(mean_levels)),
+                        'Binary_Label': (mean_levels > median_level).astype(int).values
+                    })
+                    subject = pd.merge(subject, second_labels, on = 'Second', how = 'inner')
                     
-                    subject['Binary_Label'] = binary_labels
                 else:
                     # Fallback if label structure is unexpected
                     subject['Binary_Label'] = 0 
@@ -355,6 +359,8 @@ def create_main_dataset(clare_path, home_tested_path):
     y_clare = clare_df['Binary_Label'].values
     clare_ids = clare_df['Participant ID'].values
 
+    x_clare = user_specific_zscore_normalisation(x_clare, clare_ids)
+
     # Retrieve and format home tested data
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
     combined_home_tested_data = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
@@ -392,7 +398,10 @@ def create_main_dataset(clare_path, home_tested_path):
     y_home_tested_data = (y_home_tested_data_raw > median_reaction_time).astype(int).values
     home_subject_ids = ['Home_User'] * len(y_home_tested_data)
 
+    x_home_features = user_specific_zscore_normalisation(x_home_features, home_subject_ids)
+
     # Merge and shuffle datasets
+    x_home_features = user_specific_zscore_normalisation(x_home_features, home_subject_ids)
     x_combined = np.vstack((x_clare, x_home_features))
     y_combined = np.concatenate((y_clare, y_home_tested_data))
     combined_subject_ids = np.concatenate((clare_ids, home_subject_ids))
@@ -424,9 +433,9 @@ def create_main_dataset(clare_path, home_tested_path):
     # # Split for training
     # x_train, x_test, y_train, y_test = train_test_split(x_combined, y_combined, test_size=0.2, random_state=42)
     
-    # return x_train, x_test, y_train, y_test
-
-    return x_combined[train_index], x_combined[test_index], y_combined[train_index], y_combined[test_index]
+    return x_combined, y_combined, combined_subject_ids
+    # maybe uncomment BELOW
+    # return x_combined[train_index], x_combined[test_index], y_combined[train_index], y_combined[test_index], combined_subject_ids[test_index]
 
 def create_main_eeg_dataset(clare_path, home_tested_path):
 

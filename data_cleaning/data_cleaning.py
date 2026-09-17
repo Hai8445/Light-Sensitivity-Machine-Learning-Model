@@ -1,6 +1,8 @@
 import scipy.signal
 import numpy as np
 import pandas as pd
+
+import warnings
 # from data_prep import data_splitting
 
 # Interpret missing data values
@@ -104,11 +106,30 @@ def compute_band_powers(signal_data, fs, bands = None):
 
     return band_powers
 
-def user_specific_zscore_normalisation(data, user_col, signal_col):
+def user_specific_zscore_normalisation(feature_array, user_ids):
     # Group by ID and apply normalisation
-    data[f'{signal_col}_normalised'] = data.groupby(user_col)[signal_col].transform(lambda x: (x - x.mean()) / x.std())
+    feature_norm = np.copy(feature_array)
+    unique_users = np.unique(user_ids)
 
-    return data
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        
+        for user in unique_users:
+            # Find all rows belonging to the current user
+            mask = (user_ids == user)
+            user_data = feature_array[mask]
+            
+            # Calculate mean and std for each column, ignoring NaNs
+            means = np.nanmean(user_data, axis=0)
+            stds = np.nanstd(user_data, axis=0)
+            
+            # Prevent division by zero if a column is constant (set std to a tiny number)
+            stds[stds == 0] = 1e-8
+            
+            # Apply normalisation: (x - mean) / std
+            # All-NaN columns will safely remain NaN
+            feature_norm[mask] = (user_data - means) / stds
+    return feature_norm
 
 
 
