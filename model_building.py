@@ -3,7 +3,10 @@ from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.metrics import accuracy_score, classification_report
 from sklearn.preprocessing import StandardScaler
 from sklearn.neural_network import MLPClassifier
-from imblearn.under_sampling import RandomUnderSampler
+from sklearn.model_selection import GroupShuffleSplit
+from imblearn.over_sampling import SMOTE
+
+from sklearn.impute import SimpleImputer
 
 import joblib
 import numpy as np
@@ -50,27 +53,74 @@ def home_tested_data_ml_model(data_path):
 
 
 def open_source_data_ml_model(clare_path, home_tested_path):
-    x_train, x_test, y_train, y_test = create_main_dataset(clare_path, home_tested_path)
+    x_combined, y_combined, combined_subject_ids = create_main_dataset(clare_path, home_tested_path)
+
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+    train_idx, test_idx = next(gss.split(x_combined, y_combined, groups=combined_subject_ids))
+    
+    x_train = x_combined[train_idx]
+    x_test = x_combined[test_idx]
+    y_train = y_combined[train_idx]
+    y_test = y_combined[test_idx]
+
+    train_ids = combined_subject_ids[train_idx]
+    test_ids = combined_subject_ids[test_idx]
 
     # Flatten the tables to 1D
     y_train = np.ravel(y_train)
     y_test = np.ravel(y_test)
 
-    scaler = StandardScaler()
-    x_train_scaled = scaler.fit_transform(x_train)
-    x_test_scaled = scaler.transform(x_test)
+    imputer = SimpleImputer(strategy = 'mean', keep_empty_features = True)
+    x_train_imputed = imputer.fit_transform(x_train)
+    # Data is already fit
+    x_test_imputed = imputer.transform(x_test)
 
-    rus = RandomUnderSampler(random_state=42)
-    x_train_scaled, y_train = rus.fit_resample(x_train_scaled, y_train)
+    scaler = StandardScaler()
+    x_train_scaled = scaler.fit_transform(x_train_imputed)
+    x_test_scaled = scaler.transform(x_test_imputed)
+
+    #rus = RandomUnderSampler(random_state=42)
+    #x_train_scaled, y_train = rus.fit_resample(x_train_scaled, y_train)
+    
+    train_is_home = (train_ids == 'Home_User')
+ 
+    x_resampled_parts = []
+    y_resampled_parts = []
+    for origin_name, origin_mask in [('CLARE', ~train_is_home), ('Home', train_is_home)]:
+        if origin_mask.sum() == 0:
+            continue
+ 
+        x_origin = x_train_scaled[origin_mask]
+        y_origin = y_train[origin_mask]
+ 
+        minority_count = np.bincount(y_origin).min() if len(np.unique(y_origin)) > 1 else 0
+        if minority_count < 2:
+            # Not enough minority samples in this origin to build neighbours from
+            print(f"Skipping SMOTE for {origin_name}: not enough minority samples")
+            x_resampled_parts.append(x_origin)
+            y_resampled_parts.append(y_origin)
+            continue
+ 
+        smote = SMOTE(random_state=42, k_neighbors=min(5, minority_count - 1))
+        x_res, y_res = smote.fit_resample(x_origin, y_origin)
+        x_resampled_parts.append(x_res)
+        y_resampled_parts.append(y_res)
+ 
+    x_train_scaled = np.vstack(x_resampled_parts)
+    y_train = np.concatenate(y_resampled_parts)
 
     # Train the Logistic Regression classifier, configure hyperparameters
     classifier = MLPClassifier(
         hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
         activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
         solver = 'adam',
-        max_iter = 500, # No of epochs (iterations)
+        max_iter = 2, # No of epochs (iterations)
         random_state = 42,
-        verbose = True # Automatically print each iterations progress 
+        verbose = True, # Automatically print each iterations progress,
+        learning_rate_init=0.0001,
+        early_stopping=True, 
+        validation_fraction = 0.15,
+        n_iter_no_change = 15, # Increase iteration change requirement
         )
 
     classifier.fit(x_train_scaled, y_train)
@@ -81,6 +131,15 @@ def open_source_data_ml_model(clare_path, home_tested_path):
 
     print(f"Model Accuracy: {accuracy * 100:.2f}%")
     print(classification_report(y_test, testing_pred_y))
+
+    is_home = (test_ids == 'Home_User')
+    for source_name, source_mask in [('CLARE', ~is_home), ('Home-tested', is_home)]:
+        if source_mask.sum() == 0:
+            print(f"{source_name}: no test rows in this split")
+            continue
+        source_accuracy = accuracy_score(y_test[source_mask], testing_pred_y[source_mask])
+        print(f"{source_name} test accuracy: {source_accuracy * 100:.2f}% ({source_mask.sum()} rows)")
+        print(classification_report(y_test[source_mask], testing_pred_y[source_mask], zero_division = 0))
 
     # Save model
     joblib.dump(classifier, 'models/master_data_model.pkl')
@@ -162,7 +221,7 @@ if __name__ == "__main__":
     home_dataset_path = 'data/home_tested_data/23_07_2026_Test'
     sam_40_dataset_path = 'data/open_source_data/sam_40_dataset/raw_data'
     # Evaluate model performance
-    # home_tested_data_ml_model(home_tested_path)
+    # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
     open_source_data_ml_model(clare_dataset_path, home_dataset_path)
     
