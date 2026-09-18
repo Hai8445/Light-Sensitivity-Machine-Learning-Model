@@ -114,7 +114,7 @@ def open_source_data_ml_model(clare_path, home_tested_path):
         hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
         activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
         solver = 'adam',
-        max_iter = 5000, # No of epochs (iterations)
+        max_iter = 2, # No of epochs (iterations)
         random_state = 42,
         verbose = True, # Automatically print each iterations progress,
         learning_rate_init=0.0001,

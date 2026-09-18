@@ -199,7 +199,7 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     eeg_df = eeg_df.set_index('datetime').sort_index()
     gaze_df = gaze_df.set_index('datetime').sort_index()
     nback_df = nback_df.set_index('datetime').sort_index()
-    ecg_df['datetime'] = pd.to_datetime(ecg_df['lsl_time'], unit='s') # Ensure format matches
+    ecg_df['datetime'] = pd.to_datetime(ecg_df['lsl_time'], unit='s', utc = True).dt.tz_convert('Europe/London').dt.tz_localize(None) # Ensure format matches
     ecg_df = ecg_df.set_index('datetime').sort_index()
 
     # Use Welch's method to resample EEG data
@@ -287,6 +287,13 @@ def load_clare_dataset(file_path, fs = 250):
             for i in range(1, len(subject_dfs)):
                 subject = pd.merge(subject, subject_dfs[i], on = 'Second', how = 'inner')
 
+            # Outputs how much data and how many gaps each subject is contributing (after merge)
+            if len(subject) > 1:
+                seconds = np.sort(subject['Second'].values)
+                expected_span = seconds[-1] - seconds[0] + 1
+                dropped = expected_span - len(seconds)
+                print(f"Subject {subject_id}: {len(seconds)} seconds kept, {dropped} gaps within a {expected_span}s span")
+
             subject['Participant ID'] = subject_id
             # Label extraction 
 
@@ -346,14 +353,6 @@ def create_main_dataset(clare_path, home_tested_path):
             row.get('ECG_ECG LA-RA CAL', 0)
         ])
         clare_features.append(feature_vector)
-        # feature_vector = [
-        #     np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan,
-        #     row.get('EEG_TP9_filtered_alpha', 0), row.get('EEG_AF7_filtered_alpha', 0), row.get('EEG_AF8_filtered_alpha', 0), row.get('EEG_TP10_filtered_alpha', 0),
-        #     row.get('Gaze_ET_GazeLeftx', 0), row.get('Gaze_ET_GazeLefty', 0), row.get('Gaze_ET_PupilLeft', 0), row.get('Gaze_ET_PupilRight', 0), 
-        #     row.get('EDA_GSR Conductance CAL', 0),
-        #     row.get('ECG_ECG LA-RA CAL', 0)  
-        # ]
-        # clare_features.append(feature_vector)
 
     x_clare = np.array(clare_features)
     y_clare = clare_df['Binary_Label'].values
