@@ -183,20 +183,18 @@ def open_source_eeg_data_ml_model(open_source_path, home_tested_path):
     joblib.dump(scaler, 'models/master_scaler.pkl')
     
 # Call pre trained model and run data through it
-def train_pre_trained_open_source_classififer(data_path):
+def transfer_learning_home_data(data_path):
     # Format data
-    _, x_test, _, y_test = format_open_source_data(data_path)
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
 
     # Load classifier
-    loaded_classifier = joblib.load('models/open_source_model.pkl')
+    classifier = joblib.load('models/open_source_model.pkl')
     # Load scaler
-    loaded_scaler = joblib.load('models/scaler.pkl')
+    scaler = joblib.load('models/scaler.pkl')
+    classifier.warm_start = True
 
-    x_test_scaled = loaded_scaler.transform(x_test)
-    predictions = loaded_classifier.predict(x_test_scaled)
-
-    return predictions
     
+
 def gaze_classifier(file):
     # Ignore this function 
     # Trains gaze data alone
