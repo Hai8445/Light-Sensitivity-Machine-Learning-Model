@@ -117,7 +117,10 @@ def open_source_data_ml_model(clare_path, home_tested_path):
         max_iter = 5000, # No of epochs (iterations)
         random_state = 42,
         verbose = True, # Automatically print each iterations progress,
-        learning_rate_init=0.0001
+        learning_rate_init=0.0001,
+        early_stopping=True, 
+        validation_fraction = 0.15,
+        n_iter_no_change = 15, # Increase iteration change requirement
         )
 
     classifier.fit(x_train_scaled, y_train)
