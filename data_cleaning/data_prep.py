@@ -154,6 +154,40 @@ def load_home_tested_data(folder_path):
 
     return eeg_df, ecg_df, gaze_df, labels
 
+def create_home_only_dataset(home_tested_path):
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
+    combined_df = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
+    print(f"combined_df shape: {combined_df.shape}")   # <-- add this
+
+    bands = ['delta', 'theta', 'alpha', 'beta', 'gamma']
+    home_channels = [f'Channel_{i}' for i in range(8)]
+    home_features = []
+
+    for _, row in combined_df.iterrows():
+        feature_vector = []
+        for channel in home_channels:
+            for band in bands:
+                feature_vector.append(row.get(f'EEG_{channel}_filtered_{band}', 0))
+        feature_vector.extend([np.nan] * 20)
+        feature_vector.extend([
+            row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0),
+                row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
+                np.nan,
+                row.get('ekg_mv', 0),
+            ])
+        home_features.append(feature_vector)
+
+    x_home = np.array(home_features)
+    y_raw = combined_df['Reaction Time (Correct Targets)']
+    median_reaction_time = y_raw.median()
+    y_home = (y_raw > median_reaction_time).astype(int).values
+    home_ids = np.array(['Home_User'] * len(y_home))
+
+    x_home = user_specific_zscore_normalisation(x_home, home_ids)
+    print(f"home_features count: {len(home_features)}")   # <-- and this
+    print(f"x_home shape: {x_home.shape}")   # <-- and this
+
+    return x_home, y_home, home_ids
 
 def eeg_band_power_features(df, channels, fs, window = '1s', group_col = None):
     band_names = ['delta', 'theta', 'alpha', 'beta', 'gamma']
@@ -199,7 +233,11 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     eeg_df = eeg_df.set_index('datetime').sort_index()
     gaze_df = gaze_df.set_index('datetime').sort_index()
     nback_df = nback_df.set_index('datetime').sort_index()
-    ecg_df['datetime'] = pd.to_datetime(ecg_df['lsl_time'], unit='s', utc = True).dt.tz_convert('Europe/London').dt.tz_localize(None) # Ensure format matches
+
+    session_start_walltime = eeg_df.index.min()
+    lsl_time_at_start = ecg_df['lsl_time'].min()
+
+    ecg_df['datetime'] = session_start_walltime + pd.to_timedelta(ecg_df['lsl_time'] - lsl_time_at_start, unit='s')
     ecg_df = ecg_df.set_index('datetime').sort_index()
 
     # Use Welch's method to resample EEG data
@@ -220,6 +258,7 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     combined_df = combined_df.dropna(subset = ['EEG_Channel_0_filtered_alpha', 'gaze_x_norm', 'Reaction Time (Correct Targets)'])
 
     return combined_df
+
 
 def load_clare_dataset(file_path, fs = 250):
     clare_path = Path(file_path)
@@ -395,9 +434,8 @@ def create_main_dataset(clare_path, home_tested_path):
     y_home_tested_data_raw = combined_home_tested_data['Reaction Time (Correct Targets)']
     median_reaction_time = y_home_tested_data_raw.median()
     y_home_tested_data = (y_home_tested_data_raw > median_reaction_time).astype(int).values
-    home_subject_ids = ['Home_User'] * len(y_home_tested_data)
 
-    x_home_features = user_specific_zscore_normalisation(x_home_features, home_subject_ids)
+    home_subject_ids = ['Home_User'] * len(y_home_tested_data)
 
     # Merge and shuffle datasets
     x_home_features = user_specific_zscore_normalisation(x_home_features, home_subject_ids)

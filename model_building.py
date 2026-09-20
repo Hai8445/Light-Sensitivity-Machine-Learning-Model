@@ -11,7 +11,7 @@ from sklearn.impute import SimpleImputer
 import joblib
 import numpy as np
 
-from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset
+from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset, create_home_only_dataset
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
@@ -144,6 +144,8 @@ def open_source_data_ml_model(clare_path, home_tested_path):
     # Save model
     joblib.dump(classifier, 'models/master_data_model.pkl')
     joblib.dump(scaler, 'models/master_data_scaler.pkl')
+    joblib.dump(imputer, 'models/master_data_imputer.pkl')
+
 
 def open_source_eeg_data_ml_model(open_source_path, home_tested_path):
     x_train, x_test, y_train, y_test = create_main_eeg_dataset(open_source_path, home_tested_path)
@@ -183,15 +185,34 @@ def open_source_eeg_data_ml_model(open_source_path, home_tested_path):
     joblib.dump(scaler, 'models/master_scaler.pkl')
     
 # Call pre trained model and run data through it
-def transfer_learning_home_data(data_path):
-    # Format data
-    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
+def transfer_learning_home_data(data_path, model_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl'):
+    x_home, y_home, home_ids = create_home_only_dataset(data_path)
 
-    # Load classifier
-    classifier = joblib.load('models/open_source_model.pkl')
-    # Load scaler
-    scaler = joblib.load('models/scaler.pkl')
+    classifier = joblib.load(model_path)
+    scaler = joblib.load(scaler_path)
+    imputer = joblib.load(imputer_path)
+
+    x_home_imputed = imputer.transform(x_home)
+    x_home_scaled = scaler.transform(x_home_imputed)
+
+    x_train, x_test, y_train, y_test = train_test_split(x_home_scaled, y_home, test_size = 0.2, random_state = 42)
+
     classifier.warm_start = True
+    classifier.max_iter = 200
+    classifier.fit(x_train, y_train)
+
+    y_pred = classifier.predict(x_test)
+    accuracy = accuracy_score(y_test, y_pred)
+    print(f"Fine-tuned model accuracy on home data: {accuracy * 100:.2f}%")
+    print(classification_report(y_test, y_pred, zero_division=0))
+
+    joblib.dump(classifier, 'models/fine_tuned_home_model.pkl')
+
+    return classifier
+    # Format data
+    
+    # Load classifier
+    # Load scaler
 
     
 
@@ -221,7 +242,9 @@ if __name__ == "__main__":
     # Evaluate model performance
     # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
-    open_source_data_ml_model(clare_dataset_path, home_dataset_path)
+    # open_source_data_ml_model(clare_dataset_path, home_dataset_path)
+
+    transfer_learning_home_data(home_dataset_path)
     
     # train_pre_trained_open_source_classififer(sam_40_dataset_path)
 
