@@ -114,7 +114,7 @@ def open_source_data_ml_model(clare_path, home_tested_path):
         hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
         activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
         solver = 'adam',
-        max_iter = 2, # No of epochs (iterations)
+        max_iter = 2, # No of epochs (iterations), set as 2 to generalise and prevent overfitting
         random_state = 42,
         verbose = True, # Automatically print each iterations progress,
         learning_rate_init=0.0001,
@@ -186,7 +186,7 @@ def open_source_eeg_data_ml_model(open_source_path, home_tested_path):
     
 # Call pre trained model and run data through it
 def transfer_learning_home_data(data_path, model_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl'):
-    x_home, y_home, home_ids = create_home_only_dataset(data_path)
+    x_home, y_home, home_ids, event_ids = create_home_only_dataset(data_path)
 
     classifier = joblib.load(model_path)
     scaler = joblib.load(scaler_path)
@@ -195,10 +195,24 @@ def transfer_learning_home_data(data_path, model_path = 'models/master_data_mode
     x_home_imputed = imputer.transform(x_home)
     x_home_scaled = scaler.transform(x_home_imputed)
 
-    x_train, x_test, y_train, y_test = train_test_split(x_home_scaled, y_home, test_size = 0.2, random_state = 42)
+    gss = GroupShuffleSplit(n_splits = 1, test_size = 0.2, random_state = 42)
+    train_idx, test_idx = next(gss.split(x_home_scaled, y_home, groups = event_ids))
+    x_train, x_test = x_home_scaled[train_idx], x_home_scaled[test_idx]
+    y_train, y_test = y_home[train_idx], y_home[test_idx]
+
+    # The majority class heavy training fold requires SMOTE to not always predict the majority class
+
+    minority_count = np.bincount(y_train).min() if len(np.unique(y_train)) > 1 else 0
+    if minority_count < 2:
+        print("Skipping SMOTE for home fine tune: not enough minority samples")
+    else:
+        smote = SMOTE(random_state = 42, k_neighbors = min(5, minority_count - 1))
+        x_train, y_train = smote.fit_resample(x_train, y_train)
 
     classifier.warm_start = True
-    classifier.max_iter = 200
+    classifier.max_iter = 502
+    classifier.alpha = 0.1
+    classifier.n_iter_no_change = 500
     classifier.fit(x_train, y_train)
 
     y_pred = classifier.predict(x_test)

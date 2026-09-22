@@ -183,11 +183,15 @@ def create_home_only_dataset(home_tested_path):
     y_home = (y_raw > median_reaction_time).astype(int).values
     home_ids = np.array(['Home_User'] * len(y_home))
 
+    # Keep a block on one side of the group split
+    event_ids = (y_raw != y_raw.shift()).cumsum().values
+
+
     x_home = user_specific_zscore_normalisation(x_home, home_ids)
     print(f"home_features count: {len(home_features)}")   # <-- and this
     print(f"x_home shape: {x_home.shape}")   # <-- and this
 
-    return x_home, y_home, home_ids
+    return x_home, y_home, home_ids, event_ids
 
 def eeg_band_power_features(df, channels, fs, window = '1s', group_col = None):
     band_names = ['delta', 'theta', 'alpha', 'beta', 'gamma']
