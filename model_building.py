@@ -4,14 +4,14 @@ from sklearn.metrics import accuracy_score, classification_report
 from sklearn.preprocessing import StandardScaler
 from sklearn.neural_network import MLPClassifier
 from sklearn.model_selection import GroupShuffleSplit
-from imblearn.over_sampling import SMOTE
-
 from sklearn.impute import SimpleImputer
+from imblearn.over_sampling import SMOTE
 
 import joblib
 import numpy as np
+from datetime import datetime
 
-from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset, create_home_only_dataset
+from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset, create_home_only_dataset, all_feature_columns, home_eeg_channel_names
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
@@ -185,12 +185,18 @@ def open_source_eeg_data_ml_model(open_source_path, home_tested_path):
     joblib.dump(scaler, 'models/master_scaler.pkl')
     
 # Call pre trained model and run data through it
-def transfer_learning_home_data(data_path, model_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl'):
-    x_home, y_home, home_ids, event_ids = create_home_only_dataset(data_path)
+def transfer_learning_home_data(data_path, model_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', num_eeg_channels = 8, output_path = None):
+    x_home, y_home, home_ids, event_ids = create_home_only_dataset(data_path, num_eeg_channels = num_eeg_channels)
 
     classifier = joblib.load(model_path)
     scaler = joblib.load(scaler_path)
     imputer = joblib.load(imputer_path)
+
+    expected_features = len(all_feature_columns(home_eeg_channel_names(num_eeg_channels)))
+    if hasattr(scaler, 'n_features_in_') and scaler.n_features_in_ != expected_features:
+        raise ValueError(
+            f"Mismatch: Model is made for {num_eeg_channels} channels."
+        )
 
     x_home_imputed = imputer.transform(x_home)
     x_home_scaled = scaler.transform(x_home_imputed)
@@ -219,6 +225,11 @@ def transfer_learning_home_data(data_path, model_path = 'models/master_data_mode
     accuracy = accuracy_score(y_test, y_pred)
     print(f"Fine-tuned model accuracy on home data: {accuracy * 100:.2f}%")
     print(classification_report(y_test, y_pred, zero_division=0))
+
+    if output_path is None:
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        output_path = f'models/fine_tuned_home_model_{timestamp}.pkl'
+    joblib.dump(classifier, output_path)
 
     joblib.dump(classifier, 'models/fine_tuned_home_model.pkl')
 
@@ -256,7 +267,7 @@ if __name__ == "__main__":
     # Evaluate model performance
     # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
-    # open_source_data_ml_model(clare_dataset_path, home_dataset_path)
+    # ßopen_source_data_ml_model(clare_dataset_path, home_dataset_path)
 
     transfer_learning_home_data(home_dataset_path)
     

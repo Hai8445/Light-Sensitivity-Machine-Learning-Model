@@ -17,6 +17,7 @@ def interpolate_missing_values(data, user_col = None):
     return data
 
 eeg_channels = ['F3', 'F4', 'Fz', 'Cz', 'P3', 'P4', 'Pz', 'Oz']
+
 # Change fs (frequrency signal), ask Loic
 # Lowcut and highcut are the cutoff frequencies
 def butterworth_bandpass(ecg_data, lowcut = 5, highcut = 15, fs = 30, order = 4):

@@ -10,7 +10,56 @@ import numpy as np
 import csv
 from pathlib import Path
 
+# Define feature lengths
+# Makes feature paramets easy to edit
+EEG_BANDS = ['delta', 'theta', 'alpha', 'beta', 'gamma']
+CLARE_EEG_CHANNELS = ['TP9', 'AF7', 'AF8', 'TP10']
 
+def home_eeg_channel_names(num_channels):
+    return [f'Channel_{i}' for i in range(num_channels)]
+
+def extract_eeg_features(row, channels, prefix, bands = EEG_BANDS):
+    features = {}
+    for channel in channels:
+        for band in bands:
+            features[f'{prefix}_{channel}_{band}'] = row.get(f'EEG_{channel}_filtered_{band}', np.nan)
+    return features
+
+def extract_gaze_features(row, x_col, y_col, left_pupil_col, right_pupil_col):
+    return {
+        'gaze_x': row.get(x_col, np.nan),
+        'gaze_y': row.get(y_col, np.nan),
+        'pupil_left': row.get(left_pupil_col, np.nan),
+        'pupil_right': row.get(right_pupil_col, np.nan)
+    }
+
+def extract_ecg_features(row, col):
+    return {'ecg': row.get(col, np.nan)}
+
+def extract_eda_features(row, col):
+    return {'eda': row.get(col, np.nan)}
+
+def build_clare_feature_row(row):
+    features = {}
+    features.update(extract_eeg_features(row, channels = CLARE_EEG_CHANNELS, prefix = 'clare_eeg'))
+    features.update(extract_gaze_features(row, 'Gaze_ET_GazeLeftx', 'Gaze_ET_GazeLefty', 'Gaze_ET_PupilLeft', 'Gaze_ET_PupilRight'))
+    features.update(extract_eda_features(row, 'EDA_GSR Conductance CAL'))
+    features.update(extract_ecg_features(row, 'ECG_ECG LA-RA CAL'))
+    return features
+
+def build_home_feature_row(row, channels):
+    features = {}
+    features.update(extract_eeg_features(row, channels = channels, prefix = 'home_eeg'))
+    features.update(extract_gaze_features(row, 'gaze_x_norm', 'gaze_y_norm', 'left_pupil_mm', 'right_pupil_mm'))
+    features.update(extract_ecg_features(row, 'ekg_mv'))
+
+    return features
+
+def all_feature_columns(home_channels):
+    empty_row = pd.Series(dtype = object)
+    clare_cols = set(build_clare_feature_row(empty_row).keys())
+    home_cols = set(build_home_feature_row(empty_row, channels = home_channels).keys())
+    return sorted(clare_cols| home_cols)
 
 def retrieve_open_source_data(data_location, time_interval = 1, fs = 128):
     file_list = glob.glob(f"{data_location}/*.mat")
@@ -98,7 +147,7 @@ def format_open_source_data(data_path):
 #     x_train, x_test, y_train, y_test = train_test_split(input_data, output_data, test_size= 0.2, random_state = 100)
 
 #     return x_train, x_test, y_train, y_test
-def load_home_tested_data(folder_path):
+def load_home_tested_data(folder_path, num_eeg_channels = 8, timestamp_col_index = 22):
     brainflow_file = glob.glob(os.path.join(folder_path, "*BrainFlow*.csv"))[0]
     ekg_file = glob.glob(os.path.join(folder_path, "*ekg*.csv"))[0]
     gaze_file = glob.glob(os.path.join(folder_path, "*GAZE_TRACKING*.csv"))[0]
@@ -120,15 +169,15 @@ def load_home_tested_data(folder_path):
     # print(eeg_df.shape)
     # print(eeg_df.iloc[0].tolist())
 
-    eeg_cols = {i: f'EEG_Channel_{i}' for i in range(8)}
-    eeg_cols[22] = 'unix_time'
+    eeg_cols = {i: f'EEG_Channel_{i}' for i in range(num_eeg_channels)}
+    eeg_cols[timestamp_col_index] = 'unix_time'
     eeg_df = eeg_df.rename(columns=eeg_cols)
 
     # eeg datetime mismatched, correct to UK Timezone
     eeg_df['datetime'] = pd.to_datetime(eeg_df['unix_time'], unit='s', utc=True).dt.tz_convert('Europe/London').dt.tz_localize(None)
 
     # Create EEG Channels
-    eeg_channels = [f'EEG_Channel_{i}' for i in range(8)]
+    eeg_channels = [f'EEG_Channel_{i}' for i in range(num_eeg_channels)]
 
     # Filter data
     eeg_df = process_eeg_channels(eeg_df, eeg_column = eeg_channels)
@@ -154,30 +203,17 @@ def load_home_tested_data(folder_path):
 
     return eeg_df, ecg_df, gaze_df, labels
 
-def create_home_only_dataset(home_tested_path):
+def create_home_only_dataset(home_tested_path, num_eeg_channels = 8):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
     combined_df = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
-    print(f"combined_df shape: {combined_df.shape}")   # <-- add this
+    print(f"combined_df shape: {combined_df.shape}")
 
     bands = ['delta', 'theta', 'alpha', 'beta', 'gamma']
-    home_channels = [f'Channel_{i}' for i in range(8)]
-    home_features = []
+    home_channels = home_eeg_channel_names(num_eeg_channels)
+    home_feature_rows = [build_home_feature_row(row, channels = home_channels) for _, row in combined_df.iterrows()]
+    home_feature_df = pd.DataFrame(home_feature_rows).reindex(columns = all_feature_columns(home_channels))
+    x_home = home_feature_df.values
 
-    for _, row in combined_df.iterrows():
-        feature_vector = []
-        for channel in home_channels:
-            for band in bands:
-                feature_vector.append(row.get(f'EEG_{channel}_filtered_{band}', 0))
-        feature_vector.extend([np.nan] * 20)
-        feature_vector.extend([
-            row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0),
-                row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
-                np.nan,
-                row.get('ekg_mv', 0),
-            ])
-        home_features.append(feature_vector)
-
-    x_home = np.array(home_features)
     y_raw = combined_df['Reaction Time (Correct Targets)']
     median_reaction_time = y_raw.median()
     y_home = (y_raw > median_reaction_time).astype(int).values
@@ -188,8 +224,8 @@ def create_home_only_dataset(home_tested_path):
 
 
     x_home = user_specific_zscore_normalisation(x_home, home_ids)
-    print(f"home_features count: {len(home_features)}")   # <-- and this
-    print(f"x_home shape: {x_home.shape}")   # <-- and this
+    print(f"home_features count: {len(home_feature_rows)}") 
+    print(f"x_home shape: {x_home.shape}") 
 
     return x_home, y_home, home_ids, event_ids
 
