@@ -267,7 +267,7 @@ if __name__ == "__main__":
     # Evaluate model performance
     # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
-    # ßopen_source_data_ml_model(clare_dataset_path, home_dataset_path)
+    # open_source_data_ml_model(clare_dataset_path, home_dataset_path)
 
     transfer_learning_home_data(home_dataset_path)
     

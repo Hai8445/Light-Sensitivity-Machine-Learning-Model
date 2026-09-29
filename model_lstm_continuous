@@ -1,0 +1,135 @@
+import numpy as np
+import torch
+import torch.nn as nn
+import joblib
+
+from data_cleaning.data_prep import build_home_feature_row, home_eeg_channel_names, all_feature_columns, load_home_tested_data, combine_home_tested_data
+
+class LSTMModule(nn.Module):
+    def __init__(self, input_size, hidden_size = 32, num_layers = 1):
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.num_layers = num_layers
+        self.lstm = nn.LSTM(input_size, hidden_size, num_layers, batch_first = True)
+        self.head = nn.Linear(hidden_size, 1)
+
+    def forward(self, x, hidden):
+        out, hidden = self.lstm(x, hidden)
+        logit = self.head(out[:, -1, :])
+
+        return logit, hidden
+
+    def init_hidden(self, device = 'cpu'):
+        h0 = torch.zeros(self.num_layers, 1, self.hidden_size, device = device)
+        c0 = torch.zeros(self.num_layers, 1, self.hidden_size, device = device)
+
+        return (h0, c0)
+
+class ContinuousLearning:
+    def __init__(self,
+                mlp_path,
+                scaler_path,
+                imputer_path,
+                num_eeg_channels = 8,
+                hidden_size = 32,
+                num_layers = 1,
+                learning_rate = 0.001,
+                device = 'cpu'):
+        self.num_eeg_channels = num_eeg_channels
+        self.home_channels = home_eeg_channel_names(num_eeg_channels)
+        self.feature_columns = all_feature_columns(self.home_channels)
+        self.device = device
+
+        self.mlp = joblib.load(mlp_path)
+        self.scaler = joblib.load(scaler_path)
+        self.imputer = joblib.load(imputer_path)
+
+        input_size = len(self.feature_columns) + 1
+        self.model = LSTMModule(input_size, hidden_size, num_layers).to(device)
+        self.optimiser = torch.optim.Adam(self.model.parameters(), lr = learning_rate)
+        self.loss_fn = nn.BCEWithLogitLoss()
+
+        self.hidden = self.model.init_hidden(device)
+        self.last_prediction = None
+
+    def _build_input_vector(self, row):
+        home_features = build_home_feature_row(row, channels = self.home_channels)
+        full_row = {col: home_features.get(col, np.nan) for col in self.feature_columns}
+
+        output = np.array([[full_row[col] for col in self.feature_columns]])
+
+        return output
+
+    def observe(self, row, label = None):
+        x = self._build_input_vector(row)
+        x_imputed = self.imputer.transform(x)
+        x_scaled = self.scaler.transform(x_imputed)
+
+        mlp_pred = self.mlp.predict_proba(x_scaled)[0, 1] # Stacked input
+        lstm_input = np.concatenate([x_scaled[0], [mlp_pred]])
+        x_tensor = torch.tensor(lstm_input, dtype = torch.float32, device = self.device).view(1, 1, -1)
+
+        h, c = self.hidden
+        h, c = h.detach(), c.detach()
+
+        if label is None:
+            with torch.no_grad():
+                logit, (h, c) = self.model(x_tensor, (h, c))
+                prediction = torch.sigmoid(logit).item()
+        else:
+            logit, (h, c) = self.model(x_tensor, (h, c))
+            prediction = torch.sigmoid(logit).item()
+
+            target = torch.sensor([[float(label)]], device = self.device)
+            loss = self.loss_fn(logit, target)
+
+            self.optimiser.zero_grad()
+            loss.backward()
+            self.optimiser.step()
+            h, c = h.detach(), c.detach()
+
+        self.hidden = (h, c)
+        self.last_prediction = prediction
+        return prediction
+
+    def save(self, path):
+        torch.save({
+            'model_state': self.model.state_dict(),
+            'optimiser_state': self.optimiser.state_dict(),
+            'hidden': self.hidden,
+            'num_eeg_channels': self.num_eeg_channels,
+        },
+    path)
+
+
+    @classmethod
+    # kwargs means varying number of parameters
+    def load(cls, path, mlp_path, scaler_path, imputer_path, **kwargs):
+        checkpoint = torch.load(path, map_location = kwargs.get('device', 'cpu'))
+        learner = cls(mlp_path, scaler_path, imputer_path, num_eeg_channels = checkpoint['num_eeg_channels'], **kwargs)
+        learner.model.load_sate_dict(checkpoint['model_state'])
+        learner.optimiser.load_state_dict(checkpoint['optimiser_state'])
+        learner.hidden = checkpoint['hidden']
+
+        return learner
+
+if __name__ == "main":
+    home_tested_datapath = 'data/home_tested_data/23_07_2026_Test'
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_datapath)
+    combined_df = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
+
+    median_reaction_time = combined_df['Reaction Time (Correct Targets)'].median()
+
+    learner = ContinuousLearning(
+        mlp_path = 'models/fine_tuned_home_model.pkl',
+        scaler_path = 'models/master_data_scaler.pkl',
+        imputer_path = 'models/master_data_imputer.pkl',
+        num_eeg_channels = 8
+    )
+
+    for _, row in combined_df.iterrorws():
+        label = int(row['Reaction Time (Correct Targets)'] > median_reaction_time)
+        prediction = learner.observe(row, label = label)
+        print(f"Predicted P(high load) = {prediction:.3f} | actual label = {label}")
+ 
+    learner.save('models/continuous_lstm.pt')
