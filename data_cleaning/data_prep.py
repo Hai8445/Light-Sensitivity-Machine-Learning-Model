@@ -411,63 +411,28 @@ def load_clare_dataset(file_path, fs = 250):
     else:
         return pd.DataFrame()
     
-def create_main_dataset(clare_path, home_tested_path):
-    # Retrieve clare data
+def create_clare_dataset(clare_path, num_eeg_channels = 8):
     clare_df = load_clare_dataset(clare_path)
-    clare_features = []
-
-    bands = ['delta', 'theta', 'alpha', 'beta', 'gamma']
-    clare_channels = ['TP9', 'AF7', 'AF8', 'TP10']
-    home_channels = [f'Channel_{i}' for i in range(8)]
-    for index, row in clare_df.iterrows():
-        feature_vector = [np.nan] * 40
-        for channel in clare_channels:
-            for band in bands:
-                feature_vector.append(row.get(f'EEG_{channel}_filtered_{band}', 0))
-
-        feature_vector.extend([
-            row.get('Gaze_ET_GazeLeftx', 0), row.get('Gaze_ET_GazeLefty', 0), 
-            row.get('Gaze_ET_PupilLeft', 0), row.get('Gaze_ET_PupilRight', 0), 
-            row.get('EDA_GSR Conductance CAL', 0),
-            row.get('ECG_ECG LA-RA CAL', 0)
-        ])
-        clare_features.append(feature_vector)
-
-    x_clare = np.array(clare_features)
+    columns = all_feature_columns(home_eeg_channel_names(num_eeg_channels))
+    clare_rows = [build_clare_feature_row(row) for _, row in clare_df.iterrows()]
+    x_clare = pd.DataFrame(clare_rows).reindex(columns = columns).values.astype(float)
     y_clare = clare_df['Binary_Label'].values
     clare_ids = clare_df['Participant ID'].values
 
     x_clare = user_specific_zscore_normalisation(x_clare, clare_ids)
+    return x_clare, y_clare, clare_ids
+
+def create_main_dataset(clare_path, home_tested_path):
+    # Retrieve clare data
+    x_clare, y_clare, clare_ids = create_clare_dataset(clare_path)
 
     # Retrieve and format home tested data
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
     combined_home_tested_data = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
 
-    home_tested_data_features = []
-    for index, row in combined_home_tested_data.iterrows():
-        feature_vector = []
-        for channel in home_channels:
-            for band in bands:
-                feature_vector.append(row.get(f'EEG_{channel}_filtered_{band}', 0))
-        feature_vector.extend([np.nan] * 20)
-
-        feature_vector.extend([
-            row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0), 
-            row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
-            np.nan,  # Missing EDA in home dataset
-            row.get('ekg_mv', 0) # Home ECG
-        ])
-        # feature_vector = [
-        #     row.get('EEG_Channel_0_filtered_alpha', 0), row.get('EEG_Channel_1_filtered_alpha', 0), row.get('EEG_Channel_2_filtered_alpha', 0), row.get('EEG_Channel_3_filtered_alpha', 0),
-        #     row.get('EEG_Channel_4_filtered_alpha', 0), row.get('EEG_Channel_5_filtered_alpha', 0), row.get('EEG_Channel_6_filtered_alpha', 0), row.get('EEG_Channel_7_filtered_alpha', 0),
-        #     np.nan, np.nan, np.nan, np.nan,
-        #     row.get('gaze_x_norm', 0), row.get('gaze_y_norm', 0), row.get('left_pupil_mm', 0), row.get('right_pupil_mm', 0),
-        #     np.nan,  # Missing EDA in home dataset
-        #     row.get('ekg_mv', 0), # Placeholder for ECG
-        # ]
-        home_tested_data_features.append(feature_vector)
-
-    x_home_features = np.array(home_tested_data_features)
+    home_channels = home_eeg_channel_names(8)
+    home_rows = [build_home_feature_row(row, channels = home_channels) for _, row in combined_home_tested_data.iterrows()]
+    x_home_features = pd.DataFrame(home_rows).reindex(columns = all_feature_columns(home_channels)).values.astype(float)
 
     # Convert Reaction time to binary (1 = slow, 0 = fast)
     # Home tested data labels
@@ -475,7 +440,7 @@ def create_main_dataset(clare_path, home_tested_path):
     median_reaction_time = y_home_tested_data_raw.median()
     y_home_tested_data = (y_home_tested_data_raw > median_reaction_time).astype(int).values
 
-    home_subject_ids = ['Home_User'] * len(y_home_tested_data)
+    home_subject_ids = np.array(['Home_User'] * len(y_home_tested_data))
 
     # Merge and shuffle datasets
     x_home_features = user_specific_zscore_normalisation(x_home_features, home_subject_ids)
