@@ -216,7 +216,7 @@ def transfer_learning_home_data(data_path, model_path = 'models/master_data_mode
         x_train, y_train = smote.fit_resample(x_train, y_train)
 
     classifier.warm_start = True
-    classifier.max_iter = 502
+    classifier.max_iter = 50
     classifier.alpha = 0.1
     classifier.n_iter_no_change = 500
     classifier.fit(x_train, y_train)
@@ -267,9 +267,9 @@ if __name__ == "__main__":
     # Evaluate model performance
     # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
-    # open_source_data_ml_model(clare_dataset_path, home_dataset_path)
+    open_source_data_ml_model(clare_dataset_path, home_dataset_path)
 
-    transfer_learning_home_data(home_dataset_path)
+    # transfer_learning_home_data(home_dataset_path)
     
     # train_pre_trained_open_source_classififer(sam_40_dataset_path)
 

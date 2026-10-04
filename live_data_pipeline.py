@@ -6,7 +6,11 @@ import numpy as np
 import pandas as pd
 
 from data_cleaning.data_cleaning import process_eeg_channels, compute_band_powers
-from data_cleaning.data_prep import home_eeg_channel_names
+from data_cleaning.data_prep import home_eeg_channel_names, load_home_tested_data
+
+from model_lstm_continuous import ContinuousLearning
+
+
 
 class SampleBuffer:
     def __init__(self, max_age_seconds = 5.0):
@@ -129,3 +133,27 @@ if __name__ == "__main__":
     learner = ContinuousLearning(mlp_path = 'models/fine_tuned_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'model/master_data_imputer', median_reaction_time = median_reaction_time, num_eeg_channels = 8)
     pipeline = LiveFeaturePipeline(learner, num_eeg_channels = 8, window_size = 1)
     pipeline.start()
+
+    t0 = time.time()
+    eeg_channels = [f'EEG_Channel_{i}' for i in range (8)]
+    eeg_t0 = eeg_df['unix_time'].iloc[0]
+
+    for _, r in eeg_df.iterrows():
+        delay = (r['unix_time'] - eeg_t0) / speed
+        target = t0 + delay
+        if target > time.time():
+            time.sleep(target - time.time())
+            pipeline.push_eeg_sample(time.time(), [r[c] for c in eeg_channels])
+
+    for _, r in ecg_df.iterrows():
+        pipeline.push_ecg_sample(time.time(), r['ekg_mv'])
+
+    for _, r in gaze_df.iterrows():
+        pipeline.push_gaze_sample(time.time(), r['gaze_x_norm'], r['gaze_y_norm'], r['left_pupil_mm'], r['right_pupil_mm'])
+
+    for _, r in nback_df.dropna(subset = ['reaction Time (Correct Targets)']).iterrows():
+        pipeline.push_nback_event(time.time(), r['Reaction Time (Correct Targets)'])
+
+    time.sleep(2 * pipeline.window_size)
+    pipeline.stop()
+    learner.save('models/continuous_lstm.pt')
