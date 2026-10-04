@@ -164,6 +164,11 @@ def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler
     splitter = GroupShuffleSplit(n_splits = 1, test_size = 0.2, random_state = 42)
     train_idx, test_idx = next(splitter.split(np.zeros(len(yh_win)), yh_win, groups = gh_win))
 
+    positive_rate = float(yh_win.mean())
+    mlp_feature = xh_win[test_idx][:, -1, -1]
+    print(f"High load rate: {positive_rate:.3f}")
+
+
     mlp_only_auc = roc_auc_score(yh_win[test_idx], xh_win[test_idx][:, -1, -1])
     print(f"Area under curve (model rating): {mlp_only_auc}")
 
