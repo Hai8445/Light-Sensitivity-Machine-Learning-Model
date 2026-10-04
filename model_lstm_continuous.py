@@ -38,12 +38,12 @@ class EmaSmoother:
         self.alpha = alpha
         self.value = None
 
-        def update(self, probability):
-            if self.value is None:
-                self.value = probability
-            else:
-                self.value = self.alpha * probability + (1 - self.alpha) * self.value
-            return self.value
+    def update(self, probability):
+        if self.value is None:
+            self.value = probability
+        else:
+            self.value = self.alpha * probability + (1 - self.alpha) * self.value
+        return self.value
 
 class LightingMapper:
     def __init__(self, max_brightness = 100, dimming_range = 40, warm_kelvin = 2700, cool_kelvin = 5000):
@@ -62,37 +62,39 @@ class LightingMapper:
 def make_windows(x, y, groups, window_len = WINDOW_LEN, stride = 1):
     groups = np.asarray(groups)
     boundaries = np.flatnonzero(groups[1:] != groups[:-1]) + 1
-    starts = np.r_[boundaries, len(groups)]
+    starts = np.r_[0, boundaries]
     ends = np.r_[boundaries, len(groups)]
 
     xs, ys, gs = [], [], []
     for start, end in zip(starts, ends):
         for stop in range(start+ window_len, end + 1, stride):
-            xs.append(x[stop - window_len + 1, stride])
+            xs.append(x[stop - window_len:stop])
             ys.append(y[stop - 1])
             gs.append(groups[start])
 
     if not xs:
-        return (np.rempty((0, window_len, x.shape[1]), dtype = np.float32), np.empty(0, dtype = np.float32), np.empty(0, dtype = groups.dtype))
+        return (np.empty((0, window_len, x.shape[1]), dtype = np.float32), np.empty(0, dtype = np.float32), np.empty(0, dtype = groups.dtype))
 
     return np.stack(xs).astype(np.float32), np.asarray(ys, dtype = np.float32), np.asarray(gs)
 
-def load_all_home_sessions(home_root, num_eeg_channels = 8):
+def load_all_home_sessions(home_root, num_eeg_channels = 8, exclude_sessions = ()):
     xs, ys, ids = [], [], []
 
     for session_directory in sorted(p for p in Path(home_root).iterdir() if p.is_dir()):
+        if session_directory.name in exclude_sessions:
+            continue
         try:
             x, y, _, _ = create_home_only_dataset(str(session_directory), num_eeg_channels = num_eeg_channels)
-        except Exception as err: # If incomplete dataset
-            print(f"Skipping session {session_directory.name}")
+        except Exception as err:  # If incomplete dataset
+            print(f"Skipping session {session_directory.name}: {err}")
             continue
-
+ 
         xs.append(x)
         ys.append(y)
         ids.append(np.array([session_directory.name] * len(y)))
-
+ 
     print(f"Loaded {len(xs)} sessions")
-
+ 
     return np.vstack(xs), np.concatenate(ys), np.concatenate(ids)
 
 def prepare_home_features(home_root, mlp_path, scaler_path, imputer_path, num_eeg_channels =8 ,exclude_sessions = ()):
@@ -128,7 +130,7 @@ def evaluate(model, x_win, y_win, device = 'cpu'):
     return accuracy, auc
 
 def train_epochs(model, optimiser, x_win, y_win, epochs, batch_size = 64, device = 'cpu', eval_sets = None, stage = ''):
-    loss_fn = nn.BCEWithLogitLoss()
+    loss_fn = nn.BCEWithLogitsLoss()
     loader = DataLoader(TensorDataset(torch.from_numpy(x_win), torch.from_numpy(y_win)), batch_size = batch_size, shuffle = True)
 
     for epoch in range(1, epochs + 1):
@@ -151,7 +153,7 @@ def train_epochs(model, optimiser, x_win, y_win, epochs, batch_size = 64, device
 
         print(message)
 
-def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler_path = 'model/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', save_path = 'models/home_lstm.pt', exclude_sessions = ('23_07_2026_Test'), num_eeg_channels = 8, window_len = WINDOW_LEN, hidden_size = 32, num_layers = 1, epochs = 20, device = 'cpu'):
+def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', save_path = 'models/home_lstm.pt', exclude_sessions = ('23_07_2026_Test',), num_eeg_channels = 8, window_len = WINDOW_LEN, hidden_size = 32, num_layers = 1, epochs = 20, device = 'cpu'):
     torch.manual_seed(42)
     np.random.seed(42)
 
@@ -173,7 +175,7 @@ def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler
         'input_size': xh_win.shape[2],
         'hidden_size': hidden_size, 
         'num_layers': num_layers,
-        'window': window_len,
+        'window_len': window_len,
         'num_eeg_channels': num_eeg_channels,
     }, save_path)
     print(f'Saved {save_path}')
@@ -195,10 +197,10 @@ class RunningUserNormalisation:
         delta = np.where(valid, v - self.mean, 0)
         self.mean[valid] += delta[valid] / self.n[valid]
         delta2 = np.where(valid, v - self.mean, 0)
-        self.m2 += delta * delta2
+        self.mean2 += delta * delta2
 
         out = np.full_like(v, np.nan)
-        ok = valid & (self.n >= self.min_count())
+        ok = valid & (self.n >= self.min_count)
 
         std = np.sqrt(self.mean2[ok] / self.n[ok])
         std[std == 0] = 1e-8
@@ -215,6 +217,7 @@ class ContinuousLearning:
                 num_eeg_channels = 8,
                 hidden_size = 32,
                 num_layers = 1,
+                window_len = WINDOW_LEN,
                 learning_rate = 1e-5, # Incredibly low learning rate to prevent overfitting
                 update_every = 8,
                 replay_size = 64,
@@ -232,7 +235,7 @@ class ContinuousLearning:
         self.imputer = joblib.load(imputer_path)
 
         if lstm_path:
-            checkpoint = torch.lead(lstm_path, device)
+            checkpoint = torch.load(lstm_path, device)
         else:
             checkpoint = None
         # Match the pre trained weights
@@ -249,10 +252,10 @@ class ContinuousLearning:
             self.model.load_state_dict(checkpoint['model_state'])
         
         self.optimiser = torch.optim.Adam(self.model.parameters(), lr = learning_rate)
-        self.loss_fn = nn.BCEWithLogitLoss()
+        self.loss_fn = nn.BCEWithLogitsLoss()
 
         self.normaliser = RunningUserNormalisation(len(self.feature_columns), min_count = normaliser_min_count)
-        self.warmpup_steps = max(window_len, normaliser_min_count)
+        self.warmup_steps = max(window_len, normaliser_min_count)
 
         self._steps = 0
         self.window = deque(maxlen = window_len)
@@ -260,7 +263,7 @@ class ContinuousLearning:
         self.update_every = update_every
         self._labels_since_update = 0
 
-        self.ema = EmaSmoother
+        self.ema = EmaSmoother(alpha = ema_alpha)
         self.last_probability = None
         self.last_smoothed = None
 
@@ -332,7 +335,7 @@ class ContinuousLearning:
     def load(cls, path, mlp_path, scaler_path, imputer_path, **kwargs):
         return cls(mlp_path, scaler_path, imputer_path, lstm_path = path, **kwargs)
 
-if __name__ == "main":
+if __name__ == "__main__":
     # home_tested_datapath = 'data/home_tested_data/23_07_2026_Test'
     # eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_datapath)
     # combined_df = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)

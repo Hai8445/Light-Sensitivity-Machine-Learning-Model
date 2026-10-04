@@ -55,6 +55,7 @@ class LiveFeaturePipeline:
 
         self.on_output = on_output
 
+        self.filter_context_seconds = num_seconds_filter
         self.eeg_buffer = SampleBuffer(num_seconds_filter)
         self.ecg_buffer = SampleBuffer(max_age_seconds = window_size * 3)
         self.gaze_buffer = SampleBuffer(max_age_seconds = window_size * 3)
@@ -136,7 +137,7 @@ class LiveFeaturePipeline:
 
     def _build_row(self, eeg_window, ecg_window, gaze_window, now):
         times = np.array([t for t, _ in eeg_window])
-        values = np.array([v for v, _ in eeg_window], dtype = float)
+        values = np.array([v for _, v in eeg_window], dtype = float)
 
         eeg_df = pd.DataFrame(values, columns = self.channels)
         eeg_df = process_eeg_channels(eeg_df, eeg_column = self.channels, fs = self.eeg_fs)
@@ -146,8 +147,8 @@ class LiveFeaturePipeline:
         for channel in self.channels:
             band_powers = compute_band_powers(eeg_df[f'{channel}_filtered'].values[recent], fs = self.eeg_fs)
 
-        for band, power in band_powers.items():
-            row[f'EEG_{channel}_filtered_{band}'].values = power
+            for band, power in band_powers.items():
+                row[f'EEG_{channel}_filtered_{band}'] = power
 
         if ecg_window:
             row['ekg_mv'] = float(np.mean([v for _, v in ecg_window]))
@@ -202,6 +203,6 @@ if __name__ == "__main__":
             pipeline.push_nback_event(nback_t[i_nback], nback_values[i_nback])
             i_nback += 1
  
-        pipeline.process_tick(tick)
+        pipeline._process_tick(tick)
  
     learner.save('models/continuous_lstm.pt')
