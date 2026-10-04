@@ -126,7 +126,7 @@ class LiveFeaturePipeline:
             tag = f" Trained on label {label} "
         else:
             tag = ""
-        print(f"[{now: .1f}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f}"
+        print(f"[{now: .1f}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f} \n"
                 f"brightness = {brightness:.0f}% | {colour_temp:.0f} K{tag}")
 
         if self.on_output is not None:
@@ -167,7 +167,7 @@ class LiveFeaturePipeline:
         return row
 
 if __name__ == "__main__":
-    home_tested_datapath = 'data/home_tested_data/23_07_2026_Test'
+    home_tested_datapath = 'data/home_tested_data/24_07_2026_Test'
     window_size = 1
 
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_datapath)

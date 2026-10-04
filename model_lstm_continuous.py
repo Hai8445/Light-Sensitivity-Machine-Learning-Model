@@ -355,4 +355,4 @@ if __name__ == "__main__":
     #     print(f"Predicted P(high load) = {prediction:.3f} | actual label = {label}")
  
     # learner.save('models/continuous_lstm.pt')
-    train_home_lstm(home_root = 'data/home_tested_data')
+    train_home_lstm(home_root = 'data/home_tested_data', exclude_sessions = ('23_07_2026_Test',))
