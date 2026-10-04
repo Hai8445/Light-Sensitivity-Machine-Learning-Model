@@ -1,6 +1,7 @@
 import time
 import threading
 from collections import deque
+import traceback
 
 import numpy as np
 import pandas as pd
@@ -8,7 +9,7 @@ import pandas as pd
 from data_cleaning.data_cleaning import process_eeg_channels, compute_band_powers
 from data_cleaning.data_prep import home_eeg_channel_names, load_home_tested_data
 
-from model_lstm_continuous import ContinuousLearning
+from model_lstm_continuous import ContinuousLearning, LightingMapper
 
 
 
@@ -30,22 +31,39 @@ class SampleBuffer:
         with self._lock:
             return [(t, v) for t, v in self._samples if start <= t < end]
 
+class RunningMedianLabeler:
+    def __init__(self, min_events = 10):
+        self.min_events = 10
+        self.reaction_times = []
+
+    def label(self, reaction_time_ms):
+        self.reaction_times.append(reaction_time_ms)
+
+        if len(self.reaction_times) < self.min_events:
+            return None
+        return int(reaction_time_ms > np.median(self.reaction_times))
+
+
 class LiveFeaturePipeline:
-    def __init__(self, learner, num_eeg_channels = 8, window_size = 1, eeg_fs = 256.1):
+    def __init__(self, learner, mapper = None, on_output = None, num_eeg_channels = 8, window_size = 1, eeg_fs = 256.1, num_seconds_filter = 10):
         self.learner = learner
+        self.mapper = mapper or LightingMapper()
         self.num_eeg_channels = num_eeg_channels
         self.window_size = window_size
         self.eeg_fs = eeg_fs
         self.channels = home_eeg_channel_names(num_eeg_channels)
 
-        self.eeg_buffer = SampleBuffer(max_age_seconds = window_size * 3)
+        self.on_output = on_output
+
+        self.eeg_buffer = SampleBuffer(num_seconds_filter)
         self.ecg_buffer = SampleBuffer(max_age_seconds = window_size * 3)
         self.gaze_buffer = SampleBuffer(max_age_seconds = window_size * 3)
 
-        self._last_reaction_time = None
-        self._last_label_seen_at = None
+        self.labeler = RunningMedianLabeler()
+        self._pending_label = None
         self._running = False
         self._thread = None
+
 
     def push_eeg_sample(self, timestamp, channel_valuses):
         self.eeg_buffer.push(timestamp, channel_valuses)
@@ -54,11 +72,12 @@ class LiveFeaturePipeline:
         self.ecg_buffer.push(timestamp, ekg_mv)
 
     def push_gaze_sample(self, timestamp, gaze_x, gaze_y, pupil_left, pupil_right):
-        self.gaze_buffer(timestamp, (gaze_x, gaze_y, pupil_left, pupil_right))
+        self.gaze_buffer.push(timestamp, (gaze_x, gaze_y, pupil_left, pupil_right))
 
     def push_nback_event(self, timestamp, reaction_time_ms):
-        self._last_reaction_time = reaction_time_ms
-        self._last_label_seen_at = timestamp
+        label = self.labeler.label(reaction_time_ms)
+        if label is not None:
+            self._pending_label = label
 
     def start(self):
         self._running = True
@@ -74,38 +93,61 @@ class LiveFeaturePipeline:
         next_tick = time.time()
         while self._running:
             next_tick += self.window_size
-            self._process_tick(time.time())
-            sleep_for = next_tick - time.time()
 
+            try:
+                self._process_tick(time.time())
+            except Exception:
+                traceback.print_exc()
+            
+            sleep_for = next_tick - time.time()
             if sleep_for > 0:
                 time.sleep(sleep_for)
 
     def _process_tick(self, now):
         window_start = now - self.window_size
-        eeg_window = self.eeg_buffer.window(window_start, now)
+        eeg_window = self.eeg_buffer.window(now - self.filter_context_seconds, now)
         ecg_window = self.ecg_buffer.window(window_start, now)
         gaze_window = self.gaze_buffer.window(window_start, now)
 
-        if not eeg_window:
-            return
+        if len(eeg_window) < int(0.5 * self.eeg_fs * self.window_size):
+            return None
+ 
+        row = self._build_row(eeg_window, ecg_window, gaze_window, now)
+        label, self._pending_label = self._pending_label, None
+        result = self.learner.observe(row, label = label)
+        if result is None:
+            return None # warming up
+        
+        probability, smoothed = result
+        brightness, colour_temp = self.mapper.map(smoothed)
 
-        row = self._build_row(eeg_window, ecg_window, gaze_window)
-        label = None
-        if self._last_label_seen_at is not None and self._last_label_seen_at >= window_start:
-            label = int(self._last_reaction_time > self.learner.median_reaction_time)
+        if label is not None:
+            tag = f" Trained on label {label} "
+        else:
+            tag = ""
+        print(f"[{now: .1f}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f}"
+                f"brightness = {brightness:.0f}% | {colour_temp:.0f} K{tag}")
 
-        prediction = self.learner.observer(row, label = label)
-        tag = (f"[{now: .1f}] P(high load) = {prediction: .3f}{tag}")
+        if self.on_output is not None:
+            self.on_output(brightness, colour_temp, probability, smoothed)
 
-    def _build_row(self, eeg_window, ecg_window, gaze_window):
-        eeg_df = pd.DataFrame([values for _, values in eeg_window], columns = self.channels)
+        return (probability, smoothed, brightness, colour_temp)
+
+
+    def _build_row(self, eeg_window, ecg_window, gaze_window, now):
+        times = np.array([t for t, _ in eeg_window])
+        values = np.array([v for v, _ in eeg_window], dtype = float)
+
+        eeg_df = pd.DataFrame(values, columns = self.channels)
         eeg_df = process_eeg_channels(eeg_df, eeg_column = self.channels, fs = self.eeg_fs)
+        recent = times >= (now - self.window_size)
 
         row = {}
         for channel in self.channels:
-            band_powers = compute_band_powers(eeg_df[f'{channel}_filtered'].values, fs = self.eeg_fs)
+            band_powers = compute_band_powers(eeg_df[f'{channel}_filtered'].values[recent], fs = self.eeg_fs)
+
         for band, power in band_powers.items():
-            power = row[f'EEG_{channel}_filtered'].values
+            row[f'EEG_{channel}_filtered_{band}'].values = power
 
         if ecg_window:
             row['ekg_mv'] = float(np.mean([v for _, v in ecg_window]))
@@ -113,47 +155,53 @@ class LiveFeaturePipeline:
             row['ekg_mv'] = float('nan')
 
         if gaze_window:
-            xs, ys, pls, prs, = zip(*[v for _v, v in gaze_window])
+            xs, ys, pls, prs, = zip(*[v for _, v in gaze_window])
             row['gaze_x_norm'] = float(np.mean(xs))
             row['gaze_y_norm'] = float(np.mean(ys))
             row['left_pupil_mm'] = float(np.mean(pls))
             row['right_pupil_mm'] = float(np.mean(prs))
         else:
-            row['gaze_x_norm'] = row['gaze_y_norm'] = row['left_pupil_mm'] = float('nan')
+            row['gaze_x_norm'] = row['gaze_y_norm'] = row['left_pupil_mm'] = row['right_pupil_mm'] = float('nan')
 
         return row
 
 if __name__ == "__main__":
     home_tested_datapath = 'data/home_tested_data/23_07_2026_Test'
-    speed = 10
+    window_size = 1
 
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_datapath)
     median_reaction_time = nback_df['Reaction Time (Correct Targets)'].median()
 
-    learner = ContinuousLearning(mlp_path = 'models/fine_tuned_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'model/master_data_imputer', median_reaction_time = median_reaction_time, num_eeg_channels = 8)
-    pipeline = LiveFeaturePipeline(learner, num_eeg_channels = 8, window_size = 1)
-    pipeline.start()
-
-    t0 = time.time()
-    eeg_channels = [f'EEG_Channel_{i}' for i in range (8)]
-    eeg_t0 = eeg_df['unix_time'].iloc[0]
-
-    for _, r in eeg_df.iterrows():
-        delay = (r['unix_time'] - eeg_t0) / speed
-        target = t0 + delay
-        if target > time.time():
-            time.sleep(target - time.time())
-            pipeline.push_eeg_sample(time.time(), [r[c] for c in eeg_channels])
-
-    for _, r in ecg_df.iterrows():
-        pipeline.push_ecg_sample(time.time(), r['ekg_mv'])
-
-    for _, r in gaze_df.iterrows():
-        pipeline.push_gaze_sample(time.time(), r['gaze_x_norm'], r['gaze_y_norm'], r['left_pupil_mm'], r['right_pupil_mm'])
-
-    for _, r in nback_df.dropna(subset = ['reaction Time (Correct Targets)']).iterrows():
-        pipeline.push_nback_event(time.time(), r['Reaction Time (Correct Targets)'])
-
-    time.sleep(2 * pipeline.window_size)
-    pipeline.stop()
+    learner = ContinuousLearning(mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', lstm_path = 'models/home_lstm.pt', num_eeg_channels = 8)
+    pipeline = LiveFeaturePipeline(learner, num_eeg_channels = 8, window_size = window_size)
+    
+    eeg_channels = [f'EEG_Channel_{i}' for i in range(8)]
+    t0_datetime = eeg_df['datetime'].min()
+    eeg_t = (eeg_df['unix_time'] - eeg_df['unix_time'].iloc[0]).values
+    eeg_values = eeg_df[eeg_channels].values
+    ecg_t = (ecg_df['lsl_time'] - ecg_df['lsl_time'].min()).values
+    ecg_values = ecg_df['ekg_mv'].values
+    gaze_t = (gaze_df['datetime'] - t0_datetime).dt.total_seconds().values
+    gaze_values = gaze_df[['gaze_x_norm', 'gaze_y_norm', 'left_pupil_mm', 'right_pupil_mm']].values
+    nback = nback_df.dropna(subset = ['Reaction Time (Correct Targets)'])
+    nback_t = (nback['datetime'] - t0_datetime).dt.total_seconds().values
+    nback_values = nback['Reaction Time (Correct Targets)'].values
+ 
+    i_eeg = i_ecg = i_gaze = i_nback = 0
+    for tick in np.arange(window_size, eeg_t[-1], window_size):
+        while i_eeg < len(eeg_t) and eeg_t[i_eeg] < tick:
+            pipeline.push_eeg_sample(eeg_t[i_eeg], eeg_values[i_eeg])
+            i_eeg += 1
+        while i_ecg < len(ecg_t) and ecg_t[i_ecg] < tick:
+            pipeline.push_ecg_sample(ecg_t[i_ecg], ecg_values[i_ecg])
+            i_ecg += 1
+        while i_gaze < len(gaze_t) and gaze_t[i_gaze] < tick:
+            pipeline.push_gaze_sample(gaze_t[i_gaze], *gaze_values[i_gaze])
+            i_gaze += 1
+        while i_nback < len(nback_t) and nback_t[i_nback] < tick:
+            pipeline.push_nback_event(nback_t[i_nback], nback_values[i_nback])
+            i_nback += 1
+ 
+        pipeline.process_tick(tick)
+ 
     learner.save('models/continuous_lstm.pt')
