@@ -1,0 +1,1 @@
+NUM_EEG_CHANNELS = 8

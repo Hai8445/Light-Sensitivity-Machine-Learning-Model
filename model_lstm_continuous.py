@@ -45,22 +45,16 @@ class EmaSmoother:
             self.value = self.alpha * probability + (1 - self.alpha) * self.value
         return self.value
 
-class LightingMapper:
-    def __init__(self, max_brightness = 100, dimming_range = 40, warm_kelvin = 2700, cool_kelvin = 5000):
-        self.max_brightness = max_brightness
-        self.dimming_range = dimming_range
-        self.warm_kelvin = warm_kelvin
-        self.cool_kelvin = cool_kelvin
+# Define Constraints
+LUX_MIN, LUX_MAX = 300, 750
+CCT_MIN, CCT_MAX = 2700, 6500
 
-    def map(self, smoothed_signal):
-        s = float(np.clip(smoothed_signal, 0, 1))
-        brightness = self.max_brightness - s * self.dimming_range
-        colour_temp = self.warm_kelvin + s * (self.cool_kelvin - self.warm_kelvin)
-
-        return brightness, colour_temp
 
 def make_windows(x, y, groups, window_len = WINDOW_LEN, stride = 1):
     groups = np.asarray(groups)
+    x = np.asarray(x)
+    y = np.asarray(y)
+
     boundaries = np.flatnonzero(groups[1:] != groups[:-1]) + 1
     starts = np.r_[0, boundaries]
     ends = np.r_[boundaries, len(groups)]
@@ -130,7 +124,10 @@ def evaluate(model, x_win, y_win, device = 'cpu'):
     return accuracy, auc
 
 def train_epochs(model, optimiser, x_win, y_win, epochs, batch_size = 64, device = 'cpu', eval_sets = None, stage = ''):
-    loss_fn = nn.BCEWithLogitsLoss()
+    positive_rate = float(y_win.mean())
+    pos_rate = torch.tensor([(1 - positive_rate) / max(positive_rate, 1e-6)], device = device)
+    
+    loss_fn = nn.BCEWithLogitsLoss(pos_weight = pos_rate)
     loader = DataLoader(TensorDataset(torch.from_numpy(x_win), torch.from_numpy(y_win)), batch_size = batch_size, shuffle = True)
 
     for epoch in range(1, epochs + 1):
@@ -161,13 +158,15 @@ def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler
     xh_win, yh_win, gh_win = make_windows(x_h, y_h, ids_h, window_len)
     print(f"Home windows: {xh_win.shape}")
 
+    positive_rate = float(yh_win.mean())
+    print(f"Positive (high-load) window rate: {positive_rate:.3f}")
+
     splitter = GroupShuffleSplit(n_splits = 1, test_size = 0.2, random_state = 42)
     train_idx, test_idx = next(splitter.split(np.zeros(len(yh_win)), yh_win, groups = gh_win))
 
-    positive_rate = float(yh_win.mean())
     mlp_feature = xh_win[test_idx][:, -1, -1]
-    print(f"High load rate: {positive_rate:.3f}")
-
+    print(f"MLP input stats on test set: min = {mlp_feature.min():.3f}, "
+        f"max = {mlp_feature.max():.3f}, mean = {mlp_feature.mean():.3f}")
 
     mlp_only_auc = roc_auc_score(yh_win[test_idx], xh_win[test_idx][:, -1, -1])
     print(f"Area under curve (model rating): {mlp_only_auc}")

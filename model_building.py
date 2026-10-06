@@ -262,7 +262,7 @@ def gaze_classifier(file):
 if __name__ == "__main__":
     # Data paths 
     clare_dataset_path = 'data/open_source_data/CLARE_dataset'
-    home_dataset_path = 'data/home_tested_data/23_07_2026_Test'
+    home_dataset_path = 'data/home_tested_data/23_08_2026_Test'
     sam_40_dataset_path = 'data/open_source_data/sam_40_dataset/raw_data'
     # Evaluate model performance
     # home_tested_data_ml_model(home_dataset_path)

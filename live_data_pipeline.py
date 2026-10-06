@@ -1,4 +1,5 @@
 import time
+from datetime import datetime, timedelta
 import threading
 from collections import deque
 import traceback
@@ -8,8 +9,10 @@ import pandas as pd
 
 from data_cleaning.data_cleaning import process_eeg_channels, compute_band_powers
 from data_cleaning.data_prep import home_eeg_channel_names, load_home_tested_data
+from data_config import NUM_EEG_CHANNELS
 
-from model_lstm_continuous import ContinuousLearning, LightingMapper
+from model_lstm_continuous import ContinuousLearning
+from lighting_control import LightingMapper, Classifier, LightingRules, OverrideHandler
 
 
 
@@ -45,9 +48,26 @@ class RunningMedianLabeler:
 
 
 class LiveFeaturePipeline:
-    def __init__(self, learner, mapper = None, on_output = None, num_eeg_channels = 8, window_size = 1, eeg_fs = 256.1, num_seconds_filter = 10):
+    def __init__(self, learner,
+                mapper = None,
+                on_output = None,
+                num_eeg_channels = 8,
+                window_size = 1,
+                eeg_fs = 256.1,
+                num_seconds_filter = 10,
+                state_classifier = None,
+                rules = None,
+                override_handler = None,
+                occupancy_fn = None):
         self.learner = learner
         self.mapper = mapper or LightingMapper()
+        self.state_classifier = state_classifier or Classifier()
+        self.rules = rules or LightingRules
+        self.override_handler= override_handler or OverrideHandler()
+        self.occupancy_fn = occupancy_fn or (lambda: True)
+        self.last_smoothed = None
+        self.last_state = None
+        self.decision_runtimes = []
         self.num_eeg_channels = num_eeg_channels
         self.window_size = window_size
         self.eeg_fs = eeg_fs
@@ -80,6 +100,11 @@ class LiveFeaturePipeline:
         if label is not None:
             self._pending_label = label
 
+    def register_manual_override(self, timestamp, manual_cct, manual_lux, wall_time = None):
+        wall_time = wall_time or datetime.now()
+        self.override_handler.register(timestamp, wall_time, manual_cct, manual_lux, baseline_probability = self.last_smoothed, baseline_state = self.last_state)
+        self.mapper.set(manual_cct, manual_lux)
+
     def start(self):
         self._running = True
         self._thread = threading.Thread(target = self._run, daemon = True)
@@ -104,7 +129,8 @@ class LiveFeaturePipeline:
             if sleep_for > 0:
                 time.sleep(sleep_for)
 
-    def _process_tick(self, now):
+    def _process_tick(self, now, wall_time = None):
+        wall_time = datetime.now()
         window_start = now - self.window_size
         eeg_window = self.eeg_buffer.window(now - self.filter_context_seconds, now)
         ecg_window = self.ecg_buffer.window(window_start, now)
@@ -120,20 +146,46 @@ class LiveFeaturePipeline:
             return None # warming up
         
         probability, smoothed = result
-        brightness, colour_temp = self.mapper.map(smoothed)
+        self.last_smoothed = smoothed
+
+        decision_start = time.perf_counter()
+        state, state_changed = self.state_classifier.update(smoothed, now)
+        self.last_state = state
+        suspended = self.override_handler.is_suspended(now)
+
+        lighting_changed = False
+        if state_changed and not suspended:
+            current_cct, current_lux = self.mapper.current()
+            action = self.rules.decide(state, current_cct, current_lux, wall_time, occupancy = self.occupancy_fn())
+
+            if action is not None:
+                self.mapper.set(*action)
+                lighting_changed = True
+
+        self.decision_runtimes.append(time.perf_counter() - decision_start)
+        cct, lux = self.mapper.current()
 
         if label is not None:
             tag = f" Trained on label {label} "
         else:
             tag = ""
+
+        if suspended:
+            status = "SUSPENDED (manual override)"
+        elif lighting_changed:
+            status = "CHANGED"
+        else:
+            status = "maintained"
+
+        status = "SUSPENDED (manual override)" if suspended else ("CHANGED" if lighting_changed else "maintained")
+
         print(f"[{now: .1f}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f} \n"
-                f"brightness = {brightness:.0f}% | {colour_temp:.0f} K{tag}")
+                f"illuminance = {lux:.0f} lux | {cct:.0f} | {status}{tag}")
 
         if self.on_output is not None:
-            self.on_output(brightness, colour_temp, probability, smoothed)
+            self.on_output(cct, lux, probability, smoothed, state, lighting_changed)
 
-        return (probability, smoothed, brightness, colour_temp)
-
+        return (probability, smoothed, state, cct, lux, lighting_changed)
 
     def _build_row(self, eeg_window, ecg_window, gaze_window, now):
         times = np.array([t for t, _ in eeg_window])
@@ -203,6 +255,6 @@ if __name__ == "__main__":
             pipeline.push_nback_event(nback_t[i_nback], nback_values[i_nback])
             i_nback += 1
  
-        pipeline._process_tick(tick)
+        pipeline._process_tick(tick, wall_time = t0_datetime.to_pydatetime() + timedelta(seconds = float(tick)))
  
     learner.save('models/continuous_lstm.pt')
