@@ -67,6 +67,7 @@ class LiveFeaturePipeline:
         self.occupancy_fn = occupancy_fn or (lambda: True)
         self.last_smoothed = None
         self.last_state = None
+        self.baseline = self.mapper.current()
         self.decision_runtimes = []
         self.num_eeg_channels = num_eeg_channels
         self.window_size = window_size
@@ -104,6 +105,7 @@ class LiveFeaturePipeline:
         wall_time = wall_time or datetime.now()
         self.override_handler.register(timestamp, wall_time, manual_cct, manual_lux, baseline_probability = self.last_smoothed, baseline_state = self.last_state)
         self.mapper.set(manual_cct, manual_lux)
+        self.baseline = self.mapper.current()
 
     def start(self):
         self._running = True
@@ -154,12 +156,13 @@ class LiveFeaturePipeline:
         suspended = self.override_handler.is_suspended(now)
 
         lighting_changed = False
-        if state_changed and not suspended:
-            current_cct, current_lux = self.mapper.current()
-            action = self.rules.decide(state, current_cct, current_lux, wall_time, occupancy = self.occupancy_fn())
+        if state_changed and not suspended and self.occupancy_fn():
+            baseline_cct, baseline_lux = self.baseline
+            action = self.rules.decide(state, baseline_cct, baseline_lux, wall_time, occupancy = True)
+            target = action if action is not None else self.mapper.clamp(baseline_cct, baseline_lux)
 
-            if action is not None:
-                self.mapper.set(*action)
+            if target != self.mapper.current():
+                self.mapper.set(*target)
                 lighting_changed = True
 
         self.decision_runtimes.append(time.perf_counter() - decision_start)
@@ -179,7 +182,7 @@ class LiveFeaturePipeline:
 
         status = "SUSPENDED (manual override)" if suspended else ("CHANGED" if lighting_changed else "maintained")
 
-        print(f"[{now: .1f}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f}, state = {state}, "
+        print(f"[{now: .1f} {wall_time:%H:%M}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f}, state = {state}, "
                 f"illuminance = {lux:.0f} lux | {cct:.0f} | {status}{tag}")
 
         if self.on_output is not None:
@@ -255,6 +258,6 @@ if __name__ == "__main__":
             pipeline.push_nback_event(nback_t[i_nback], nback_values[i_nback])
             i_nback += 1
  
-        pipeline._process_tick(tick, wall_time = t0_datetime.to_pydatetime() + timedelta(seconds = float(tick)))
+        pipeline._process_tick(tick, wall_time = t0_datetime.to_pydatetime(warn = False) + timedelta(seconds = float(tick)))
  
     learner.save('models/continuous_lstm.pt')
