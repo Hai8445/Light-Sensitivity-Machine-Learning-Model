@@ -5,6 +5,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.neural_network import MLPClassifier
 from sklearn.model_selection import GroupShuffleSplit
 from sklearn.impute import SimpleImputer
+from imblearn.under_sampling import RandomUnderSampler
 from imblearn.over_sampling import SMOTE
 
 import joblib
@@ -12,6 +13,7 @@ import numpy as np
 from datetime import datetime
 
 from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset, create_home_only_dataset, all_feature_columns, home_eeg_channel_names
+from data_config import NUM_EEG_CHANNELS
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
@@ -185,7 +187,7 @@ def open_source_eeg_data_ml_model(open_source_path, home_tested_path):
     joblib.dump(scaler, 'models/master_scaler.pkl')
     
 # Call pre trained model and run data through it
-def transfer_learning_home_data(data_path, model_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', num_eeg_channels = 8, output_path = None):
+def transfer_learning_home_data(data_path, model_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', num_eeg_channels = NUM_EEG_CHANNELS, output_path = None):
     x_home, y_home, home_ids, event_ids = create_home_only_dataset(data_path, num_eeg_channels = num_eeg_channels)
 
     classifier = joblib.load(model_path)
@@ -262,7 +264,7 @@ def gaze_classifier(file):
 if __name__ == "__main__":
     # Data paths 
     clare_dataset_path = 'data/open_source_data/CLARE_dataset'
-    home_dataset_path = 'data/home_tested_data/23_08_2026_Test'
+    home_dataset_path = 'data/home_tested_data/23_07_2026_Test'
     sam_40_dataset_path = 'data/open_source_data/sam_40_dataset/raw_data'
     # Evaluate model performance
     # home_tested_data_ml_model(home_dataset_path)

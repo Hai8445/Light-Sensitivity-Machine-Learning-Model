@@ -14,16 +14,18 @@ NOMINAL = 'Nominal'
 
 class LightingMapper:
     def __init__(self, default_cct = 4000, default_lux = 500):
-        @staticmethod
-        def clamp(cct, lux):
-            return float(np.clip(cct, CCT_MIN, CCT_MAX)), float(np.clip(lux, LUX_MIN, LUX_MAX))
+        self.cct, self.lux = self.clamp(default_cct, default_lux)
+
+    @staticmethod
+    def clamp(cct, lux):
+        return float(np.clip(cct, CCT_MIN, CCT_MAX)), float(np.clip(lux, LUX_MIN, LUX_MAX))
  
-        def set(self, cct, lux):
-            self.cct, self.lux = self.clamp(cct, lux)
-            return self.cct, self.lux
+    def set(self, cct, lux):
+        self.cct, self.lux = self.clamp(cct, lux)
+        return self.cct, self.lux
  
-        def current(self):
-            return self.cct, self.lux
+    def current(self):
+        return self.cct, self.lux
 
 class Classifier:
     def __init__(self, high_threshold = 0.65, low_threshold = 0.35, margin = 0.05, confirm_ticks = 5, min_dwell_seconds = 60):
@@ -40,7 +42,7 @@ class Classifier:
 
     def _raw_state(self, probability):
         high_threshold = self.high_threshold - (self.margin if self.state == HIGH_LOAD else 0)
-        low_threshold = self.low_threshold + (self.margin if self.sate == RELAXED else 0)
+        low_threshold = self.low_threshold + (self.margin if self.state == RELAXED else 0)
 
         if probability >= high_threshold:
             return HIGH_LOAD
@@ -72,7 +74,7 @@ class Classifier:
 
             return self.state, True
 
-        return self.sate, False
+        return self.state, False
 
 class LightingRules:
     def __init__(self, high_load_cct_threshold = 5000,
@@ -84,8 +86,9 @@ class LightingRules:
         self.high_load_cct_threshold = high_load_cct_threshold
         self.high_load_cct_target = high_load_cct_target
         self.fatigue_lux_increase = fatigue_lux_increase
-        self.relax_cct = relax_lux_decrease
-        self.after = relax_after
+        self.relax_cct = relax_cct
+        self.relax_lux_decrease = relax_lux_decrease
+        self.relax_after = relax_after
 
     def decide(self, state, current_cct, current_lux, wall_time, occupancy = True):
         if not occupancy:
@@ -95,7 +98,7 @@ class LightingRules:
             new_cct, new_lux = self.high_load_cct_target, current_lux
         elif state == FATIGUE:
             new_cct, new_lux = current_cct, current_lux * (1 + self.fatigue_lux_increase)
-        elif state == RELAXED and wall_time.time() > self.post_relax:
+        elif state == RELAXED and wall_time.time() > self.relax_after:
             new_cct, new_lux = self.relax_cct, current_lux * (1 - self.relax_lux_decrease)
             
         else:
@@ -104,7 +107,7 @@ class LightingRules:
         return LightingMapper.clamp(new_cct, new_lux)
 
 class OverrideHandler:
-    def __init__(self, suspend_minutes = 10, log_path = 'data/lighting_ovverrides.csv'):
+    def __init__(self, suspend_minutes = 10, log_path = 'data/lighting_overrides.csv'):
         self.suspend_seconds = suspend_minutes * 60
         self.log_path = log_path
         self._suspend_until = None
@@ -120,6 +123,6 @@ class OverrideHandler:
         with open(self.log_path, 'a', newline = '') as f:
             writer = csv.writer(f)
             if new_file:
-                writer.writerow(['timestamp', 'baseline_smoothed_probability', 'baseline_sate', 'manual_cct', 'manual_lux'])
+                writer.writerow(['timestamp', 'baseline_smoothed_probability', 'baseline_state', 'manual_cct', 'manual_lux'])
 
             writer.writerow([wall_time.isoformat(), baseline_probability, baseline_state, manual_cct, manual_lux])

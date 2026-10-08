@@ -9,6 +9,7 @@ from pathlib import Path
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 from torch.utils.data import TensorDataset, DataLoader
+from data_config import NUM_EEG_CHANNELS
 
 from data_cleaning.data_prep import build_home_feature_row, home_eeg_channel_names, all_feature_columns, load_home_tested_data, combine_home_tested_data, create_home_only_dataset
 
@@ -71,7 +72,7 @@ def make_windows(x, y, groups, window_len = WINDOW_LEN, stride = 1):
 
     return np.stack(xs).astype(np.float32), np.asarray(ys, dtype = np.float32), np.asarray(gs)
 
-def load_all_home_sessions(home_root, num_eeg_channels = 8, exclude_sessions = ()):
+def load_all_home_sessions(home_root, num_eeg_channels = NUM_EEG_CHANNELS, exclude_sessions = ()):
     xs, ys, ids = [], [], []
 
     for session_directory in sorted(p for p in Path(home_root).iterdir() if p.is_dir()):
@@ -91,7 +92,7 @@ def load_all_home_sessions(home_root, num_eeg_channels = 8, exclude_sessions = (
  
     return np.vstack(xs), np.concatenate(ys), np.concatenate(ids)
 
-def prepare_home_features(home_root, mlp_path, scaler_path, imputer_path, num_eeg_channels =8 ,exclude_sessions = ()):
+def prepare_home_features(home_root, mlp_path, scaler_path, imputer_path, num_eeg_channels = NUM_EEG_CHANNELS ,exclude_sessions = ()):
     mlp = joblib.load(mlp_path)
     scaler = joblib.load(scaler_path)
     imputer = joblib.load(imputer_path)
@@ -150,7 +151,7 @@ def train_epochs(model, optimiser, x_win, y_win, epochs, batch_size = 64, device
 
         print(message)
 
-def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', save_path = 'models/home_lstm.pt', exclude_sessions = ('23_07_2026_Test',), num_eeg_channels = 8, window_len = WINDOW_LEN, hidden_size = 32, num_layers = 1, epochs = 20, device = 'cpu'):
+def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', save_path = 'models/home_lstm.pt', exclude_sessions = ('23_07_2026_Test',), num_eeg_channels = NUM_EEG_CHANNELS, window_len = WINDOW_LEN, hidden_size = 32, num_layers = 1, epochs = 20, device = 'cpu'):
     torch.manual_seed(42)
     np.random.seed(42)
 
@@ -218,7 +219,7 @@ class ContinuousLearning:
                 scaler_path,
                 imputer_path,
                 lstm_path = None,
-                num_eeg_channels = 8,
+                num_eeg_channels = NUM_EEG_CHANNELS,
                 hidden_size = 32,
                 num_layers = 1,
                 window_len = WINDOW_LEN,
@@ -244,6 +245,9 @@ class ContinuousLearning:
             checkpoint = None
         # Match the pre trained weights
         if checkpoint is not None:
+            if checkpoint.get('num_eeg_channels', num_eeg_channels) != num_eeg_channels:
+                raise ValueError(f"{lstm_path} was trained with {checkpoint['num_eeg_channels']} EEG channels but NUM_EEG_CHANNELS = {num_eeg_channels}. Model requires retraining.")
+
             hidden_size = checkpoint['hidden_size']
             num_layers = checkpoint['num_layers']
             window_len = checkpoint['window_len']

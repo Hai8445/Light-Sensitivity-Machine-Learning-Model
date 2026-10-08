@@ -36,7 +36,7 @@ class SampleBuffer:
 
 class RunningMedianLabeler:
     def __init__(self, min_events = 10):
-        self.min_events = 10
+        self.min_events = min_events
         self.reaction_times = []
 
     def label(self, reaction_time_ms):
@@ -62,7 +62,7 @@ class LiveFeaturePipeline:
         self.learner = learner
         self.mapper = mapper or LightingMapper()
         self.state_classifier = state_classifier or Classifier()
-        self.rules = rules or LightingRules
+        self.rules = rules or LightingRules()
         self.override_handler= override_handler or OverrideHandler()
         self.occupancy_fn = occupancy_fn or (lambda: True)
         self.last_smoothed = None
@@ -179,7 +179,7 @@ class LiveFeaturePipeline:
 
         status = "SUSPENDED (manual override)" if suspended else ("CHANGED" if lighting_changed else "maintained")
 
-        print(f"[{now: .1f}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f} \n"
+        print(f"[{now: .1f}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f}, state = {state}, "
                 f"illuminance = {lux:.0f} lux | {cct:.0f} | {status}{tag}")
 
         if self.on_output is not None:
@@ -225,10 +225,10 @@ if __name__ == "__main__":
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_datapath)
     median_reaction_time = nback_df['Reaction Time (Correct Targets)'].median()
 
-    learner = ContinuousLearning(mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', lstm_path = 'models/home_lstm.pt', num_eeg_channels = 8)
-    pipeline = LiveFeaturePipeline(learner, num_eeg_channels = 8, window_size = window_size)
+    learner = ContinuousLearning(mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', lstm_path = 'models/home_lstm.pt', num_eeg_channels = NUM_EEG_CHANNELS)
+    pipeline = LiveFeaturePipeline(learner, num_eeg_channels = NUM_EEG_CHANNELS, window_size = window_size)
     
-    eeg_channels = [f'EEG_Channel_{i}' for i in range(8)]
+    eeg_channels = [f'EEG_Channel_{i}' for i in range(NUM_EEG_CHANNELS)]
     t0_datetime = eeg_df['datetime'].min()
     eeg_t = (eeg_df['unix_time'] - eeg_df['unix_time'].iloc[0]).values
     eeg_values = eeg_df[eeg_channels].values
