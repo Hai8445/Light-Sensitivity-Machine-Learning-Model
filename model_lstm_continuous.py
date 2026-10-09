@@ -9,7 +9,8 @@ from pathlib import Path
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 from torch.utils.data import TensorDataset, DataLoader
-from data_config import NUM_EEG_CHANNELS
+
+from data_config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id, validate_session_name
 
 from data_cleaning.data_prep import build_home_feature_row, home_eeg_channel_names, all_feature_columns, load_home_tested_data, combine_home_tested_data, create_home_only_dataset
 
@@ -78,6 +79,11 @@ def load_all_home_sessions(home_root, num_eeg_channels = NUM_EEG_CHANNELS, exclu
     for session_directory in sorted(p for p in Path(home_root).iterdir() if p.is_dir()):
         if session_directory.name in exclude_sessions:
             continue
+
+        issue = validate_session_name(session_directory.name)
+        if issue:
+            print(f"Warning {issue}")
+
         try:
             x, y, _, _ = create_home_only_dataset(str(session_directory), num_eeg_channels = num_eeg_channels)
         except Exception as err:  # If incomplete dataset
@@ -151,7 +157,7 @@ def train_epochs(model, optimiser, x_win, y_win, epochs, batch_size = 64, device
 
         print(message)
 
-def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', save_path = 'models/home_lstm.pt', exclude_sessions = ('23_07_2026_Test',), num_eeg_channels = NUM_EEG_CHANNELS, window_len = WINDOW_LEN, hidden_size = 32, num_layers = 1, epochs = 20, device = 'cpu'):
+def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', save_path = 'models/home_lstm.pt', exclude_sessions = EXCLUDE_SESSIONS, num_eeg_channels = NUM_EEG_CHANNELS, window_len = WINDOW_LEN, hidden_size = 32, num_layers = 1, epochs = 20, device = 'cpu'):
     torch.manual_seed(42)
     np.random.seed(42)
 
@@ -363,4 +369,4 @@ if __name__ == "__main__":
     #     print(f"Predicted P(high load) = {prediction:.3f} | actual label = {label}")
  
     # learner.save('models/continuous_lstm.pt')
-    train_home_lstm(home_root = 'data/home_tested_data', exclude_sessions = ('23_07_2026_Test',))
+    train_home_lstm(home_root = HOME_DATA_ROOT, exclude_sessions = EXCLUDE_SESSIONS)

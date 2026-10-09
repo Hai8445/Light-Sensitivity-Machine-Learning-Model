@@ -7,8 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from data_config import NUM_EEG_CHANNELS
-
+from data_config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, validate_session_name
 
 def replay_session(session_path, mlp_path, scaler_path, imputer_path, lstm_path, window_size = 1):
     from data_cleaning.data_prep import load_home_tested_data
@@ -273,7 +272,7 @@ def evaluate_against_labels(session_data, margin = 0.05, confirm_ticks = 5, min_
 
 def main():
     parser = argparse.ArgumentParser(description = "Suggest StateClassifier thresholds from replayed home sessions")
-    parser.add_argument('--home-root', default = 'data/home_tested_data')
+    parser.add_argument('--home-root', default = HOME_DATA_ROOT)
     parser.add_argument('--include', nargs = '*', default = None, help = "only replay these session folder names")
     parser.add_argument('--exclude', nargs = '*', default = [], help = "skip these session folder names")
     parser.add_argument('--high-pct', type = float, default = 80)
@@ -296,6 +295,10 @@ def main():
     session_values = {}
     session_data = {} 
     for session in sessions:
+        issue = validate_session_name(session.name)
+        if issue:
+            print(f"Warning: {issue}")
+            
         print(f"Replaying {session.name}")
         try:
             result = replay_session(str(session), args.mlp, args.scaler, args.imputer, args.lstm)

@@ -8,12 +8,13 @@ from sklearn.impute import SimpleImputer
 from imblearn.under_sampling import RandomUnderSampler
 from imblearn.over_sampling import SMOTE
 
+import os
 import joblib
 import numpy as np
 from datetime import datetime
 
 from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset, create_home_only_dataset, all_feature_columns, home_eeg_channel_names
-from data_config import NUM_EEG_CHANNELS
+from data_config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, BASE_MODEL_HOME_SESSION
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
@@ -264,12 +265,15 @@ def gaze_classifier(file):
 if __name__ == "__main__":
     # Data paths 
     clare_dataset_path = 'data/open_source_data/CLARE_dataset'
-    home_dataset_path = 'data/home_tested_data/23_07_2026_Test'
+    home_dataset_path = os.path.join(HOME_DATA_ROOT, BASE_MODEL_HOME_SESSION)
     sam_40_dataset_path = 'data/open_source_data/sam_40_dataset/raw_data'
     # Evaluate model performance
+    open_source_data_ml_model(clare_dataset_path, home_dataset_path)
+
+    # IGNORE ALL corresponding functions
+    
     # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
-    open_source_data_ml_model(clare_dataset_path, home_dataset_path)
 
     # transfer_learning_home_data(home_dataset_path)
     

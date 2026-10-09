@@ -1,24 +1,57 @@
 # Developer Guide — Light Sensitivity ML Pipeline
 
-This covers what you need to know to extend or modify this codebase: adding
-features, changing the EEG channel count, adding more home-tested subjects,
-and how the classical-ML and LSTM/continuous pieces fit together.
+This covers what you need to know to extend or modify this codebase: changing
+parameters, adding features, changing the EEG channel count, adding more
+home-tested sessions, and how the classical-ML, LSTM and lighting-control
+pieces fit together.
 
-It documents the code as it currently stands, including a couple of things
-worth fixing or deciding on — those are called out explicitly rather than
-glossed over.
+It documents the code as it currently stands, including things that are still
+open or assumed — those are called out explicitly (see §11).
 
 ## 1. File map
 
 | File | What it's for |
 |---|---|
+| `config.py` | **Project parameters you are most likely to change** (EEG channel count, data folder, which sessions to use) and the session folder-naming helpers. Run `python config.py` to check your session folder names. |
+| `lighting_control.py` | The lighting side: the spec's lighting values (lux/CCT limits and rule values), state detection (`Classifier`, also available as `StateClassifier`), the spec rules (`LightingRules`), the set-point holder (`LightingMapper`) and manual override handling (`OverrideHandler`). The parameter block at the top is where the lighting values are edited. |
 | `data_cleaning.py` | Low-level signal processing: filters (bandpass/lowpass/highpass/notch), Welch's-method band power, z-score normalization. No knowledge of "subjects" or "features" — just signal math. |
-| `data_prep.py` | Everything about turning raw CSV/`.mat` exports into feature matrices: loading CLARE and home-tested data, the feature-extractor system, and the dataset-builder functions (`create_main_dataset`, `create_home_only_dataset`, `create_clare_dataset`). |
+| `data_prep.py` | Turning raw CSV/`.mat` exports into feature matrices: loading CLARE and home-tested data, the feature-extractor system, and the dataset-builder functions (`create_main_dataset`, `create_home_only_dataset`, `create_clare_dataset`). |
 | `model_building.py` | Training and fine-tuning the classical (scikit-learn `MLPClassifier`) model. Entry points: `open_source_data_ml_model` (train the base model on CLARE + home data), `transfer_learning_home_data` (fine-tune the base model on one home session). |
 | `model_lstm_continuous.py` | The LSTM that sits on top of the MLP for continuous/streaming use — takes a window of recent per-second predictions and models how load changes over time. Also has the batch trainer (`train_home_lstm`) for training it across many home sessions at once. |
-| `live_data_pipeline.py` | Wires live (or replayed) sensor data into `ContinuousLearning`, one tick at a time, and maps the output into a lighting suggestion via `LightingMapper`. |
+| `live_data_pipeline.py` | Wires live (or replayed) sensor data into `ContinuousLearning`, one tick at a time, then turns the smoothed output into a lighting state and set-point using `lighting_control.py`. |
+| `calibrate_thresholds.py` | Replays the home sessions and suggests the state thresholds, with a confidence check (see §8). |
 
-## 2. The modular feature system
+## 2. What to update
+
+**If you want to change a parameter, this is where it lives.** Edit it in the one
+place listed; nothing else needs touching.
+
+| I want to change… | Edit this | In this file | Then |
+|---|---|---|---|
+| Number of EEG channels | `NUM_EEG_CHANNELS` | `config.py` | **Retrain everything** (§4). If the board is new, also add its timestamp column to `BRAINFLOW_TIMESTAMP_COLUMN` in `data_prep.py`. |
+| Folder that holds the sessions | `HOME_DATA_ROOT` | `config.py` | Nothing. |
+| Session replayed by `live_data_pipeline.py` | `REPLAY_SESSION` | `config.py` | Nothing. Use a folder name from `HOME_DATA_ROOT`. |
+| Sessions the LSTM trainer skips | `EXCLUDE_SESSIONS` | `config.py` | Retrain the LSTM. |
+| Home session used to train the base model | `BASE_MODEL_HOME_SESSION` | `config.py` | Retrain the base model. |
+| How train/test is split for the LSTM | `GROUP_BY` (`'session'` or `'user'`) | `config.py` | Retrain the LSTM. `'user'` needs at least 2 users (§6). |
+| Lux and CCT limits | `LUX_MIN`, `LUX_MAX`, `CCT_MIN`, `CCT_MAX` | `lighting_control.py` (top block) | Nothing. |
+| Rule values (High_Load CCT, Fatigue +15%, Relaxed 3000 K / −20% / after 15:00) | `HIGH_LOAD_CCT_THRESHOLD`, `HIGH_LOAD_CCT_TARGET`, `FATIGUE_LUX_INCREASE`, `RELAX_CCT`, `RELAX_LUX_DECREASE`, `RELAX_AFTER` | `lighting_control.py` (top block) | Nothing. |
+| Starting lighting (the baseline) | `DEFAULT_CCT`, `DEFAULT_LUX` | `lighting_control.py` (top block) | Nothing. |
+| How long a manual override pauses automation | `OVERRIDE_SUSPEND_MINUTES` | `lighting_control.py` (top block) | Nothing. |
+| When High_Load / Relaxed trigger | `HIGH_THRESHOLD`, `LOW_THRESHOLD`, `MARGIN` | `lighting_control.py` (top block) | Rerun `calibrate_thresholds.py` after any retraining (§8). `LOW_THRESHOLD = 0.0` switches Relaxed off. |
+| How often the lights may change | `CONFIRM_TICKS`, `MIN_DWELL_SECONDS` | `lighting_control.py` (top block) | Nothing. |
+| How much the probability is smoothed | `ema_alpha` (default `0.2`) | `ContinuousLearning(...)` in `model_lstm_continuous.py` | Nothing. |
+| LSTM window length | `WINDOW_LEN` | `model_lstm_continuous.py` | Retrain the LSTM. |
+| Online learning speed | `learning_rate`, `update_every`, `replay_size` | `ContinuousLearning(...)` in `model_lstm_continuous.py` | Nothing. |
+| Where occupancy comes from | `occupancy_fn` | `LiveFeaturePipeline(...)` in `live_data_pipeline.py` | Nothing. Defaults to "always occupied". |
+| EEG frequency bands | `EEG_BANDS` | `data_prep.py` | **Retrain everything** (§5). |
+
+**What needs retraining after a change:** anything that changes the *inputs* a saved
+model was trained on — the channel count, the EEG bands, the feature extractors, or
+the window length. Lighting values, thresholds, dwell times and smoothing do not need
+retraining, they only act on the model's output.
+
+## 3. The modular feature system
 
 Every feature your model ever sees is built by a small extractor function
 that takes one row of aggregated (per-second) signal data and returns a
@@ -50,7 +83,7 @@ the union of their keys — it is never a hand-maintained list, so it can't
 fall out of sync with what the extractors actually output.
 
 **Why this matters:** CLARE and home-tested data don't have the same
-signals (CLARE has 4 EEG channels + EDA; home has up to 32 EEG channels, no
+signals (CLARE has 4 EEG channels + EDA; home has your headset's channels, no
 EDA). When you build a dataframe from a list of these dicts and `reindex`
 onto `all_feature_columns(...)`, any column a given row's source doesn't
 produce comes out as `NaN` automatically — this is what feeds the
@@ -86,72 +119,79 @@ every row without any other change. (You will need to retrain — see §5.)
 Delete the line from the extractor. `all_feature_columns` stops including
 it automatically. Retrain afterwards — a saved model's `scaler`/`imputer`
 were fit on the old column count and won't accept the new (shorter) one
-(see §5's compatibility check).
+(see §4's compatibility check).
 
-## 3. Changing the EEG channel count (e.g. moving from 8 to 32 channels)
+## 4. Changing the EEG channel count (e.g. moving from 8 to 16 or 32 channels)
 
-This is threaded through the whole home-tested pipeline as a
-`num_eeg_channels` parameter — it is **not** a constant you edit in one
-place. Here's the full chain, in call order:
+The channel count is **one variable**, `NUM_EEG_CHANNELS` in `config.py`.
+Every file imports it, and every function that takes a `num_eeg_channels`
+argument uses it as the default:
 
 ```python
-# data_cleaning.py / data_prep.py
+# config.py
+NUM_EEG_CHANNELS = 8      # change this one line
+
+# which then flows through, in call order:
 home_eeg_channel_names(num_channels)          # -> ['Channel_0', ..., 'Channel_{n-1}']
 all_feature_columns(home_channels)             # derives the column schema for this channel count
-load_home_tested_data(folder_path, num_eeg_channels=8, timestamp_col_index=22)
-combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, num_eeg_channels=8)
-create_home_only_dataset(home_tested_path, num_eeg_channels=8)
-create_clare_dataset(clare_path, num_eeg_channels=8)
-create_main_dataset(clare_path, home_tested_path, num_eeg_channels=8)
-
-# model_building.py
-open_source_data_ml_model(clare_path, home_tested_path, num_eeg_channels=8)
-transfer_learning_home_data(data_path, ..., num_eeg_channels=8)
+load_home_tested_data(folder_path, num_eeg_channels = NUM_EEG_CHANNELS, timestamp_col_index = None)
+combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, num_eeg_channels = NUM_EEG_CHANNELS)
+create_home_only_dataset(home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS)
+create_clare_dataset(clare_path, num_eeg_channels = NUM_EEG_CHANNELS)
+create_main_dataset(clare_path, home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS)
+transfer_learning_home_data(data_path, ..., num_eeg_channels = NUM_EEG_CHANNELS)
+ContinuousLearning / LiveFeaturePipeline / train_home_lstm   # same default
 ```
 
-**To switch to the 32-channel device:** pass `num_eeg_channels=32` at
-whichever entry point you're calling (`open_source_data_ml_model` for a
-fresh training run, `transfer_learning_home_data` for fine-tuning). It
-propagates through everything above automatically.
+You can still pass `num_eeg_channels=...` explicitly to any of these to
+override it for a single call.
 
-**Two things that do *not* change automatically and need your attention:**
+**Steps to switch headset:**
 
-1. **`timestamp_col_index` in `load_home_tested_data`.** BrainFlow's raw
-   CSV layout (which column holds the Unix timestamp) depends on the
-   specific board, not just the channel count — it is *not* simply "22 +
-   extra channels." Check an actual export from the 32-channel device and
-   pass the real column index explicitly:
+1. Set `NUM_EEG_CHANNELS` in `config.py`.
+2. **Timestamp column.** BrainFlow's raw CSV layout (which column holds the
+   Unix timestamp) depends on the board, not just the channel count.
+   `load_home_tested_data` looks it up in `BRAINFLOW_TIMESTAMP_COLUMN` in
+   `data_prep.py` (currently `{8: 22, 16: 30}`; verify the 16-channel value
+   against your own export). For any other channel count it raises an error
+   until you either add an entry to that dictionary or pass the real column
+   index explicitly:
    ```python
-   load_home_tested_data(folder_path, num_eeg_channels=32, timestamp_col_index=<verify this>)
+   load_home_tested_data(folder_path, num_eeg_channels = 32, timestamp_col_index = <verify this>)
    ```
-2. **CLARE and home-tested must use the *same* `num_eeg_channels` within
-   one call to `create_main_dataset`.** `create_clare_dataset` and the
-   home-side loading both build their column schema from
-   `all_feature_columns(home_eeg_channel_names(num_eeg_channels))` — if
-   they ever used different values, `x_clare` and `x_home_features` would
-   have different column layouts and `np.vstack`-ing them together would
-   either error or silently misalign columns. `create_main_dataset`
-   already threads one shared value to both sides correctly — just don't
-   call `create_clare_dataset`/the home loaders separately with different
-   values if you're combining their output yourself.
+3. **Open-source channel mapping.** `create_main_eeg_dataset` in `data_prep.py`
+   has a list `target_channel_indices` of the open-source channels that match
+   the home headset. It raises an error if its length differs from
+   `NUM_EEG_CHANNELS`, so pick matching channels there.
+4. **Retrain** the base model, the scaler/imputer and the LSTM (§5).
 
-**A model trained on 8 channels cannot be fine-tuned or run on 32-channel
-data, or vice versa** — it's not a reshape/pad situation. The 40
-`home_eeg_*` columns (8 channels × 5 bands) a model was trained on carry
-specific learned weights calibrated to *that* channel layout; swapping in
-160 columns (32 × 5) means different information in different positions,
-not more of the same thing. `transfer_learning_home_data` checks for this
-before doing any real work:
+**CLARE and home-tested must use the *same* channel count within one call to
+`create_main_dataset`.** `create_clare_dataset` and the home-side loading both
+build their column schema from `all_feature_columns(home_eeg_channel_names(n))`
+— if they used different values, `x_clare` and `x_home_features` would have
+different column layouts and `np.vstack`-ing them together would either error
+or silently misalign columns. `create_main_dataset` already threads one shared
+value to both sides — just don't call `create_clare_dataset` and the home
+loaders separately with different values if you're combining their output
+yourself. Using the single `NUM_EEG_CHANNELS` default everywhere avoids this.
+
+**A model trained on 8 channels cannot be fine-tuned or run on different-channel
+data, or vice versa** — it's not a reshape/pad situation. The `home_eeg_*`
+columns (channels × 5 bands) a model was trained on carry specific learned
+weights calibrated to *that* channel layout. Two checks catch this:
 
 ```python
+# transfer_learning_home_data (model_building.py)
 expected_features = len(all_feature_columns(home_eeg_channel_names(num_eeg_channels)))
 if hasattr(scaler, 'n_features_in_') and scaler.n_features_in_ != expected_features:
     raise ValueError(f"Mismatch: Model is made for {num_eeg_channels} channels.")
+
+# ContinuousLearning (model_lstm_continuous.py), when loading a saved LSTM
+# raises if the checkpoint's saved num_eeg_channels differs from NUM_EEG_CHANNELS
 ```
 
-If you hit this, the answer is to retrain the base model with the new
-`num_eeg_channels` via `open_source_data_ml_model`, not to work around the
-check.
+If you hit either, the answer is to retrain with the new channel count, not to
+work around the check.
 
 ### Partial channel dropout within a session
 
@@ -162,30 +202,34 @@ that session, so dead channels came through as `NaN` (to be imputed)
 instead of either being filtered as noise or silently treated as real
 zero-power readings. That function is not present in the current
 `data_cleaning.py`. If you need that handled again (worth having, given a
-32-channel headset won't always get clean contact on every electrode every
+larger headset won't always get clean contact on every electrode every
 session), it should be re-added and wired into `load_home_tested_data`
 before relying on partial-connection sessions.
 
-## 4. Training and fine-tuning workflow
+## 5. Training and fine-tuning workflow
 
 ```
-open_source_data_ml_model(clare_path, home_tested_path, num_eeg_channels)
+open_source_data_ml_model(clare_path, home_tested_path)
     -> trains the base MLPClassifier on CLARE + whatever home data exists
     -> saves: models/master_data_model.pkl
               models/master_data_scaler.pkl
               models/master_data_imputer.pkl
 
-transfer_learning_home_data(data_path, num_eeg_channels, ...)
+transfer_learning_home_data(data_path, ...)
     -> loads the base model/scaler/imputer (never modifies them on disk)
     -> fine-tunes a copy on one home session
     -> saves: models/fine_tuned_home_model_<timestamp>.pkl  (unique per run)
               models/fine_tuned_home_model.pkl               (always overwritten — "latest" pointer)
 
-train_home_lstm(home_root, mlp_path, scaler_path, imputer_path, num_eeg_channels, ...)
-    -> loads ALL home sessions under home_root (one subfolder per session/subject)
+train_home_lstm(home_root, mlp_path, scaler_path, imputer_path, ...)
+    -> loads ALL home sessions under home_root (one subfolder per session, see §6)
     -> stacks each row's MLP probability on as an extra LSTM input feature
     -> trains the LSTM on sliding windows (WINDOW_LEN=10 seconds by default)
+    -> splits train/test by GROUP_BY in config.py ('session' or 'user')
     -> saves: models/home_lstm.pt
+
+calibrate_thresholds.py          (after training; see §8)
+    -> replays sessions, suggests lighting state thresholds, reports a confidence check
 ```
 
 Each stage only ever **reads** the stage before it and writes to its own
@@ -193,50 +237,109 @@ output files — `transfer_learning_home_data` never overwrites
 `master_data_model.pkl`, and `train_home_lstm` never overwrites the MLP.
 That means re-running a later stage is always safe to retry without
 re-running everything before it, as long as the earlier stage's files still
-exist.
+exist. The default paths (`HOME_DATA_ROOT`, `BASE_MODEL_HOME_SESSION`,
+`EXCLUDE_SESSIONS`) come from `config.py`.
 
-## 5. Adding more home-tested subjects (the 30-subject plan)
+## 6. Session folders, naming and adding more subjects
 
-`train_home_lstm` / `load_all_home_sessions` already expect **one
-subdirectory per session/subject** under a common root:
+### Folder structure
+
+All data sits under `data/`. Home-tested sessions go in `data/home_tested_data/`
+(`HOME_DATA_ROOT` in `config.py`), with **one subfolder per session**, each
+holding that session's four CSV files:
 
 ```
-data/home_tested_data/
-    23_07_2026_Test/        <- one existing session
-        BrainFlow-RAW_....csv
-        ekg_....csv
-        ..._GAZE_TRACKING_....csv
-        ..._SUMMARY_NBACK_raw_....csv
-    subject_02_session/
-        ...
-    subject_03_session/
-        ...
+data/
+├── home_tested_data/
+│   ├── User_1_23_07_2026_test_1/
+│   │   ├── BrainFlow-RAW_....csv
+│   │   ├── ekg_....csv
+│   │   ├── ..._GAZE_TRACKING_....csv
+│   │   └── ..._SUMMARY_NBACK_raw_....csv
+│   ├── User_1_24_07_2026_test_2/
+│   │   └── ...
+│   └── User_2_01_08_2026_test_1/
+│       └── ...
+└── open_source_data/
+    ├── CLARE_dataset/
+    └── sam_40_dataset/
 ```
 
-```python
-load_all_home_sessions(home_root, num_eeg_channels=8, exclude_sessions=())
+### Folder naming
+
+Name every session folder:
+
+```
+User_<n>_<DD>_<MM>_<YYYY>_test_<n>
 ```
 
-iterates every subdirectory, calls `create_home_only_dataset` on each, and
-concatenates the results — skipping (with a printed warning, not a crash)
-any session that errors out, and skipping anything named in
-`exclude_sessions`.
+| Part | Meaning | Example |
+|---|---|---|
+| `User_<n>` | The participant number. The same person always keeps the same number. | `User_1` |
+| `<DD>_<MM>_<YYYY>` | The recording date, day first, two digits for day and month. | `23_07_2026` |
+| `test_<n>` | That participant's test number, counting up for each of their sessions. | `test_1` |
 
-**To add the 30 new subjects:** drop each one's four CSVs into its own
-subdirectory under `data/home_tested_data/`, named however you like (the
-folder name becomes that subject's group ID for `GroupShuffleSplit`/
-`GroupKFold` — keep names unique per subject). Nothing else needs to
-change; `load_all_home_sessions` picks them up automatically next run.
+So `User_1_23_07_2026_test_1` is user 1's first test, recorded on 23 July 2026,
+and `User_1_24_07_2026_test_2` is the same user's second test.
+
+Rules:
+- A capital **U** in `User`, and a lowercase `test`. Underscores only, no spaces.
+  The check is case-sensitive, so `user_1_...` is flagged.
+- Never reuse a name. Each folder must be unique.
+- Each recording is its own folder. **Do not copy one recording into several
+  folders** — the pipeline would count it several times and inflate every
+  result (see §9).
+- Renaming a folder only means renaming it. The files inside keep their names.
+
+**To check your folders:** run
+
+```
+python config.py
+```
+
+It lists every folder under `HOME_DATA_ROOT` and marks each as `OK` or `WARN`,
+with the user, date and test number it read from the name. For a date-only name
+such as `23_07_2026_Test` it tells you the format to rename it to. The loaders
+and `calibrate_thresholds.py` also print a warning for any folder that doesn't
+follow the pattern, but they still load it.
+
+**After renaming**, update the names in `config.py` that point at specific
+folders — `EXCLUDE_SESSIONS`, `REPLAY_SESSION` and `BASE_MODEL_HOME_SESSION` —
+to match. Those defaults assume `User_1_<date>_test_1` for the 23 and 24 July
+sessions, so change the user and test numbers there if yours differ.
+
+### Adding more subjects
+
+Drop each new session's four CSVs into its own correctly named folder under
+`HOME_DATA_ROOT`. Nothing else needs to change; `load_all_home_sessions` picks
+them up next run, skipping (with a printed warning, not a crash) any session
+that errors out, and anything named in `EXCLUDE_SESSIONS`.
+
+### How the name is used for train/test splitting
+
+Windows for the LSTM are always built **per session folder**, so a window never
+crosses from one recording into another. The train/test split then groups by
+`GROUP_BY` in `config.py`:
+
+- `GROUP_BY = 'session'` (the default): each folder is its own group. This works
+  with a single user, but a user's other tests can land on the other side of the
+  split, which makes results look better than they would on a new person.
+- `GROUP_BY = 'user'`: all of one user's tests stay together, so the test set is
+  genuinely new people. This needs **at least 2 users**; `train_home_lstm`
+  raises a clear error if only one group is found. Folders that don't follow the
+  naming pattern are treated as their own group.
 
 **`open_source_data_ml_model` / `create_main_dataset` do not currently use
-this multi-session loader** — they still call `load_home_tested_data` on a
-single `home_tested_path` and label everything `'Home_User'`. Extending the
-*classical* (MLP) training pipeline to real per-subject identity across all
-30 subjects (not just the LSTM pipeline, which already supports it) is a
-separate piece of work, not something that falls out of the above for
-free.
+the multi-session loader** — they still call `load_home_tested_data` on a
+single `home_tested_path` (set by `BASE_MODEL_HOME_SESSION`) and label
+everything `'Home_User'`. Extending the *classical* (MLP) training pipeline to
+real per-subject identity across all subjects (not just the LSTM pipeline,
+which already supports it) is a separate piece of work, not something that
+falls out of the above for free.
 
-## 6. The continuous / LSTM pipeline
+## 7. The continuous pipeline and lighting control
+
+### Prediction side
 
 - **`ContinuousLearning`** (`model_lstm_continuous.py`) wraps the trained
   MLP + a per-user `RunningUserNormalisation` (an online mean/std estimate,
@@ -253,30 +356,93 @@ free.
   (`1e-5`) specifically to limit how much a live, under-labeled stream can
   push the weights around.
 - **`EmaSmoother`** exponentially smooths the raw probability
-  (`alpha=0.2`) before it's used for anything downstream — the lighting
+  (`ema_alpha=0.2`) before it's used for anything downstream — the lighting
   shouldn't flicker on every second's raw prediction.
-- **`LightingMapper`** turns a smoothed 0–1 load signal into a brightness/
-  colour-temperature pair.
-- **`live_data_pipeline.py`** is the glue: `SampleBuffer` holds recent
-  timestamped samples per signal, `LiveFeaturePipeline._process_tick`
-  builds one feature row per `window_size` tick from whatever's in the
-  buffers and calls `learner.observe(...)` on it. The `__main__` block
-  replays a recorded session through this at real timestamps rather than
-  truly live hardware input — useful for testing the pipeline without a
-  live headset connected.
 
-## 7. Evaluation: pitfalls worth knowing before trusting a number
+### Lighting side (`lighting_control.py`)
+
+All lighting values sit in a parameter block at the top of the file, each marked
+as either taken from the spec document or chosen here (§2 lists them).
+
+```
+smoothed probability
+    -> Classifier (StateClassifier)      High_Load / Nominal / Relaxed, with hysteresis,
+                                         a confirmation count and a minimum dwell time
+    -> on a state CHANGE only:
+       LightingRules.decide(state, baseline, time of day, occupancy)
+           High_Load and CCT < 5000 K  -> CCT to HIGH_LOAD_CCT_TARGET (lux unchanged)
+           Fatigue                     -> illuminance +15%
+           Relaxed and after 15:00     -> CCT 3000 K, illuminance -20%
+           anything else               -> back to the baseline
+    -> LightingMapper                    holds the current set-point, clamped to 300-750 lux
+                                         and 2700-6500 K
+```
+
+How it behaves:
+- **Baseline and restore.** The pipeline keeps a baseline set-point (starting at
+  `DEFAULT_CCT` / `DEFAULT_LUX`). Rules adjust the *baseline*, not the current
+  value, and the lights return to the baseline when the state no longer needs an
+  adjustment. Repeated Relaxed periods therefore don't stack.
+- **Manual override** (`pipeline.register_manual_override(timestamp, cct, lux)`):
+  pauses automation for `OVERRIDE_SUSPEND_MINUTES`, logs the baseline state and
+  the manual values to `data/lighting_overrides.csv`, and makes the manual values
+  the new baseline. Updating user preference weights from overrides is not done
+  yet (it needs lighting logs).
+- **Occupancy** comes from `occupancy_fn`, which defaults to always occupied
+  because there is no sensor. An unoccupied room is left alone.
+- **Output callback:** `on_output(cct, lux, probability, smoothed, state, lighting_changed)`.
+  Send a command to the luminaire only when `lighting_changed` is true.
+- **The replay clock.** The `__main__` replay in `live_data_pipeline.py`
+  simulates the time of day from the session's start time, and prints it on
+  every line. A session recorded before 15:00 will never trigger the Relaxed
+  rule, however calm the occupant.
+- **Decision runtime** is recorded in `pipeline.decision_runtimes` for the
+  optimiser-runtime KPI.
+
+## 8. Calibrating the state thresholds
+
+`calibrate_thresholds.py` replays every session under `HOME_DATA_ROOT` through
+the live pipeline and collects the smoothed probability.
+
+```
+python calibrate_thresholds.py
+python calibrate_thresholds.py --include User_1_24_07_2026_test_1 --min-dwell 300
+```
+
+It prints:
+1. The spread of the smoothed probability per session, and percentile-based
+   threshold suggestions with the state changes per hour they would cause.
+2. A comparison against the reaction-time labels: the AUC with a 95% confidence
+   interval and a permutation p-value, a verdict on whether the model shows any
+   real signal, a table of hit and false-alarm rates at candidate thresholds,
+   and label-based thresholds capped by `--max-false-alarm`.
+
+Things to know:
+- Sessions that give the same values are counted once, with a note, so a
+  duplicated recording can't inflate the sample.
+- Below 5 independent sessions the interval resamples events, which is on the
+  optimistic side. From 5 sessions up it resamples whole sessions.
+- The hit rates are optimistic if the model was trained on the same sessions.
+  Use `--include` with a session the model has not seen.
+- Rerun it after every retraining: the model's output scale shifts.
+- Copy the thresholds you settle on into the top block of `lighting_control.py`.
+
+## 9. Evaluation: pitfalls worth knowing before trusting a number
 
 - **Always use a grouped split** (`GroupShuffleSplit`/`GroupKFold`, grouped
   by subject/session ID), never a plain random split, for anything
   involving CLARE or multi-session home data — a plain split lets
   near-identical adjacent-second rows from the same subject leak across
   train/test and inflates accuracy in a way that doesn't reflect real
-  generalization to a new person.
+  generalization to a new person. Prefer `GROUP_BY = 'user'` once you have
+  several users.
+- **Never put the same recording in more than one folder.** Duplicates make
+  held-out sessions identical to training sessions, so accuracy and AUC measure
+  memory, not generalisation. `calibrate_thresholds.py` warns about this.
 - **A single split isn't a reliable estimate**, especially with few
-  subjects/sessions (e.g. one home session historically). Prefer multiple
-  `GroupShuffleSplit` draws or `GroupKFold`, and report a range, not one
-  number.
+  subjects/sessions. Prefer multiple `GroupShuffleSplit` draws or
+  `GroupKFold`, and report a range, not one number. The confidence check in
+  §8 does this for the AUC.
 - **The CLARE paper itself reports two very different numbers for the same
   modalities** — 10-fold CV (not grouped by subject, so leaky) vs.
   leave-one-subject-out (grouped, fair). If comparing against their
@@ -288,7 +454,7 @@ free.
   still show a deceptively high aggregate accuracy if the test set happens
   to be skewed toward that class.
 
-## 8. Environment
+## 10. Environment
 
 See `requirements.txt`. Install with:
 
@@ -301,10 +467,27 @@ pip install -r requirements.txt
 is required for `SimpleImputer(keep_empty_features=True)`, used throughout
 `model_building.py`.
 
-## 9. Known gaps (not addressed by this guide, flagged for follow-up)
+## 11. Known gaps and open decisions
 
+- **Spec values that were assumed.** The spec's High_Load rule is cut off after
+  `Current CCT < 5000K`, so the action (raise CCT to `HIGH_LOAD_CCT_TARGET`,
+  leave lux alone) is an assumption. The starting lighting, the override pause
+  `X`, and the dwell/hysteresis numbers are also chosen here, not given by the spec.
+- **Fatigue is never detected.** `FATIGUE` exists as a state and has a rule, but
+  the model is a binary high/low load model, so nothing produces it. It needs
+  fatigue labels (e.g. KSS) or a fatigue index.
+- **Relaxed is switched off** by default (`LOW_THRESHOLD = 0.0`) until the model
+  shows a usable signal on that side.
+- **No occupancy source** yet; `occupancy_fn` assumes always occupied.
+- **No ECG/HRV and no lighting logs yet.** Lighting inputs are not model inputs,
+  and the NSGA-II optimiser, energy objective and comfort score from the spec
+  are not built.
+- **Weak model signal.** On the current data the probability barely separates
+  slow from fast reactions (AUC about 0.58 with a wide interval). Treat the
+  lighting side as a demonstration of the control logic until there are more
+  independent sessions.
 - `detect_connected_channels` (partial channel dropout within a session)
-  is missing from the current `data_cleaning.py` — see §3.
+  is missing from the current `data_cleaning.py` — see §4.
 - The classical MLP training pipeline (`create_main_dataset`) doesn't yet
   use `load_all_home_sessions` — it's still single-session. Extending it
   to real multi-subject home data is separate work from the LSTM side,

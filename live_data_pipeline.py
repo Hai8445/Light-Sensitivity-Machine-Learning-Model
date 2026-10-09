@@ -9,7 +9,7 @@ import pandas as pd
 
 from data_cleaning.data_cleaning import process_eeg_channels, compute_band_powers
 from data_cleaning.data_prep import home_eeg_channel_names, load_home_tested_data
-from data_config import NUM_EEG_CHANNELS
+from data_config import NUM_EEG_CHANNELS, HOME_DATA_ROOT
 
 from model_lstm_continuous import ContinuousLearning
 from lighting_control import LightingMapper, Classifier, LightingRules, OverrideHandler

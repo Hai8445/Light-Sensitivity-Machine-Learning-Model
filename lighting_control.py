@@ -7,13 +7,32 @@ import numpy as np
 LUX_MIN, LUX_MAX = 300, 750
 CCT_MIN, CCT_MAX = 2700, 6500
 
+HIGH_LOAD_CCT_THRESHOLD = 5000
+HIGH_LOAD_CCT_TARGET = 5000
+FATIGUE_INCREASE_LUX = 0.15 
+
+RELAX_CCT = 3000
+RELAX_LUX_DECREASE = 0.15
+RELAX_AFTER = time(15, 0)
+
+DEFAULT_CCT = 4000
+DEFAULT_LUX = 500
+OVERRIDE_SUSPEND_MINUTES = 10 
+
+HIGH_THRESHOLD = 0.30   
+LOW_THRESHOLD = 0.00
+
+MARGIN = 0.05
+CONFIRM_TICKS = 30
+MIN_DWELL_SECONDS = 60
+
 HIGH_LOAD = 'High_Load'
 FATIGUE = 'Fatigue'
 RELAXED = 'Relaxed'
 NOMINAL = 'Nominal'
 
 class LightingMapper:
-    def __init__(self, default_cct = 4000, default_lux = 500):
+    def __init__(self, default_cct = DEFAULT_CCT, default_lux = DEFAULT_LUX):
         self.cct, self.lux = self.clamp(default_cct, default_lux)
 
     @staticmethod
@@ -28,7 +47,7 @@ class LightingMapper:
         return self.cct, self.lux
 
 class Classifier:
-    def __init__(self, high_threshold = 0.65, low_threshold = 0.35, margin = 0.05, confirm_ticks = 5, min_dwell_seconds = 60):
+    def __init__(self, high_threshold = HIGH_THRESHOLD, low_threshold = LOW_THRESHOLD, margin = MARGIN, confirm_ticks = CONFIRM_TICKS, min_dwell_seconds = MIN_DWELL_SECONDS):
         self.high_threshold = high_threshold
         self.low_threshold = low_threshold
         self.margin = margin
@@ -77,12 +96,12 @@ class Classifier:
         return self.state, False
 
 class LightingRules:
-    def __init__(self, high_load_cct_threshold = 5000,
-                high_load_cct_target = 5000,
-                fatigue_lux_increase = 0.15,
-                relax_cct = 3000,
-                relax_lux_decrease = 0.20,
-                relax_after = time(15, 0)):
+    def __init__(self, high_load_cct_threshold = HIGH_LOAD_CCT_THRESHOLD,
+                high_load_cct_target = HIGH_LOAD_CCT_TARGET,
+                fatigue_lux_increase = FATIGUE_INCREASE_LUX,
+                relax_cct = RELAX_CCT,
+                relax_lux_decrease = RELAX_LUX_DECREASE,
+                relax_after = RELAX_AFTER):
         self.high_load_cct_threshold = high_load_cct_threshold
         self.high_load_cct_target = high_load_cct_target
         self.fatigue_lux_increase = fatigue_lux_increase
