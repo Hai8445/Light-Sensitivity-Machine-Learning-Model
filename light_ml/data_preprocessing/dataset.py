@@ -1,10 +1,12 @@
 # Each new dataset will require a new retrieve and format function 
 import pandas as pd
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
-from data_cleaning.data_cleaning import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels, compute_band_powers, user_specific_zscore_normalisation
+from light_ml.data_preprocessing.signal_processing import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels, compute_band_powers, user_specific_zscore_normalisation
+from light_ml.config import NUM_EEG_CHANNELS, validate_session_name, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id
 
 import glob
 import os
+import joblib
 import scipy.io as sci
 import numpy as np
 import csv
@@ -14,6 +16,8 @@ from pathlib import Path
 # Makes feature paramets easy to edit
 EEG_BANDS = ['delta', 'theta', 'alpha', 'beta', 'gamma']
 CLARE_EEG_CHANNELS = ['TP9', 'AF7', 'AF8', 'TP10']
+
+BRAINFLOW_TIMESTAMP_COLUMN = {8: 22, 16: 30}
 
 def home_eeg_channel_names(num_channels):
     return [f'Channel_{i}' for i in range(num_channels)]
@@ -147,7 +151,13 @@ def format_open_source_data(data_path):
 #     x_train, x_test, y_train, y_test = train_test_split(input_data, output_data, test_size= 0.2, random_state = 100)
 
 #     return x_train, x_test, y_train, y_test
-def load_home_tested_data(folder_path, num_eeg_channels = 8, timestamp_col_index = 22):
+def load_home_tested_data(folder_path, num_eeg_channels = NUM_EEG_CHANNELS, timestamp_col_index = None):
+    if timestamp_col_index is None:
+        if num_eeg_channels not in BRAINFLOW_TIMESTAMP_COLUMN:
+            raise ValueError(f"No Brainflow timestamp column for {num_eeg_channels} channels")
+        
+        timestamp_col_index = BRAINFLOW_TIMESTAMP_COLUMN[num_eeg_channels]
+            
     brainflow_file = glob.glob(os.path.join(folder_path, "*BrainFlow*.csv"))[0]
     ekg_file = glob.glob(os.path.join(folder_path, "*ekg*.csv"))[0]
     gaze_file = glob.glob(os.path.join(folder_path, "*GAZE_TRACKING*.csv"))[0]
@@ -163,15 +173,15 @@ def load_home_tested_data(folder_path, num_eeg_channels = 8, timestamp_col_index
     first_col = eeg_df.columns[0]
     last_col = eeg_df.columns[-1]
 
-    eeg_df[first_col] = eeg_df[first_col].astype(str).str.replace('"', '', regex=False).astype(float)
-    eeg_df[last_col] = eeg_df[last_col].astype(str).str.replace('"', '', regex=False).astype(float)
+    eeg_df[first_col] = eeg_df[first_col].astype(str).str.replace('"', '', regex = False).astype(float)
+    eeg_df[last_col] = eeg_df[last_col].astype(str).str.replace('"', '', regex = False).astype(float)
 
     # print(eeg_df.shape)
     # print(eeg_df.iloc[0].tolist())
 
     eeg_cols = {i: f'EEG_Channel_{i}' for i in range(num_eeg_channels)}
     eeg_cols[timestamp_col_index] = 'unix_time'
-    eeg_df = eeg_df.rename(columns=eeg_cols)
+    eeg_df = eeg_df.rename(columns = eeg_cols)
 
     # eeg datetime mismatched, correct to UK Timezone
     eeg_df['datetime'] = pd.to_datetime(eeg_df['unix_time'], unit='s', utc=True).dt.tz_convert('Europe/London').dt.tz_localize(None)
@@ -203,9 +213,9 @@ def load_home_tested_data(folder_path, num_eeg_channels = 8, timestamp_col_index
 
     return eeg_df, ecg_df, gaze_df, labels
 
-def create_home_only_dataset(home_tested_path, num_eeg_channels = 8):
-    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
-    combined_df = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
+def create_home_only_dataset(home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS):
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path, num_eeg_channels = num_eeg_channels)
+    combined_df = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, num_eeg_channels = num_eeg_channels)
     print(f"combined_df shape: {combined_df.shape}")
 
     bands = ['delta', 'theta', 'alpha', 'beta', 'gamma']
@@ -268,7 +278,7 @@ def eeg_band_power_features(df, channels, fs, window = '1s', group_col = None):
     return result
 
 
-def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1s', eeg_fs = 256.1):
+def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1s', eeg_fs = 256.1, num_eeg_channels = NUM_EEG_CHANNELS):
     # Set the datetime column
     eeg_df = eeg_df.set_index('datetime').sort_index()
     gaze_df = gaze_df.set_index('datetime').sort_index()
@@ -281,7 +291,7 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     ecg_df = ecg_df.set_index('datetime').sort_index()
 
     # Use Welch's method to resample EEG data
-    eeg_channels_filtered = [f'EEG_Channel_{i}_filtered' for i in range(8)]
+    eeg_channels_filtered = [f'EEG_Channel_{i}_filtered' for i in range(num_eeg_channels)]
     eeg_resampled = eeg_band_power_features(eeg_df, eeg_channels_filtered, fs = eeg_fs, window = window_size)
 
     # Resample to 1 second time averages - compresses 250Hz data and 60Hz data into 1Hz
@@ -422,15 +432,15 @@ def create_clare_dataset(clare_path, num_eeg_channels = 8):
     x_clare = user_specific_zscore_normalisation(x_clare, clare_ids)
     return x_clare, y_clare, clare_ids
 
-def create_main_dataset(clare_path, home_tested_path):
+def create_main_dataset(clare_path, home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS):
     # Retrieve clare data
     x_clare, y_clare, clare_ids = create_clare_dataset(clare_path)
 
     # Retrieve and format home tested data
-    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
-    combined_home_tested_data = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path, num_eeg_channels = num_eeg_channels)
+    combined_home_tested_data = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, num_eeg_channels = num_eeg_channels)
 
-    home_channels = home_eeg_channel_names(8)
+    home_channels = home_eeg_channel_names(num_eeg_channels)
     home_rows = [build_home_feature_row(row, channels = home_channels) for _, row in combined_home_tested_data.iterrows()]
     x_home_features = pd.DataFrame(home_rows).reindex(columns = all_feature_columns(home_channels)).values.astype(float)
 
@@ -479,63 +489,85 @@ def create_main_dataset(clare_path, home_tested_path):
     # maybe uncomment BELOW
     # return x_combined[train_index], x_combined[test_index], y_combined[train_index], y_combined[test_index], combined_subject_ids[test_index]
 
-def create_main_eeg_dataset(clare_path, home_tested_path):
 
-    x_open_source, y_open_source, open_source_subject_ids, _ = retrieve_open_source_data(clare_path, time_interval = 1, fs = 128)
+def load_all_home_sessions(home_root, num_eeg_channels = NUM_EEG_CHANNELS, exclude_sessions = ()):
+    xs, ys, ids = [], [], []
 
-    # Isolate the 8 channels that match home_tested_data
-    target_channel_indices = [4, 29, 1, 0, 12, 21, 16, 17]
-    x_open_source_8channels = x_open_source[:, target_channel_indices, :]
+    for session_directory in sorted(p for p in Path(home_root).iterdir() if p.is_dir()):
+        if session_directory.name in exclude_sessions:
+            continue
 
-    # Calculate the mean of 128 time steps
-    x_open_source_features = np.mean(x_open_source_8channels, axis = 2)
+        issue = validate_session_name(session_directory.name)
+        if issue:
+            print(f"Warning {issue}")
 
-    # Retrieve and format home tested data
-    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path)
-    combined_home_tested_data = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df)
+        try:
+            x, y, _, _ = create_home_only_dataset(str(session_directory), num_eeg_channels = num_eeg_channels)
+        except Exception as err:  # If incomplete dataset
+            print(f"Skipping session {session_directory.name}: {err}")
+            continue
+ 
+        xs.append(x)
+        ys.append(y)
+        ids.append(np.array([session_directory.name] * len(y)))
+ 
+    print(f"Loaded {len(xs)} sessions")
+ 
+    return np.vstack(xs), np.concatenate(ys), np.concatenate(ids)
 
-    eeg_cols = [f'EEG_Channel_{i}' for i in range(8)]
-    x_home_features = combined_home_tested_data[eeg_cols].values
+def prepare_home_features(home_root, mlp_path, scaler_path, imputer_path, num_eeg_channels = NUM_EEG_CHANNELS ,exclude_sessions = ()):
+    mlp = joblib.load(mlp_path)
+    scaler = joblib.load(scaler_path)
+    imputer = joblib.load(imputer_path)
 
-    # Convert Reaction time to binary (1 = slow, 0 = fast)
-    y_home_tested_data_raw = combined_home_tested_data['Reaction Time (Correct Targets)']
-    median_reaction_time = y_home_tested_data_raw.median()
-    y_home_tested_data = (y_home_tested_data_raw > median_reaction_time).astype(int).values
-    home_subject_ids = ['Home_User'] * len(y_home_tested_data)
+    x_home, y_home, ids_home = load_all_home_sessions(home_root, num_eeg_channels, exclude_sessions)
+    x_scaled = scaler.transform(imputer.transform(x_home))
+    mlp_probabilities = mlp.predict_proba(x_scaled)[:, 1]
+    stacked = np.hstack([x_scaled, mlp_probabilities[:, None]])
 
-    # Merge datasets
-    x_combined = np.vstack((x_open_source_features, x_home_features))
-    y_combined = np.concatenate((y_open_source, y_home_tested_data))
+    return stacked, y_home.astype(int), ids_home
 
-    # Merge subject IDs
-    combined_subject_ids = np.concatenate((open_source_subject_ids, home_subject_ids))
+def load_all_home_datasets(home_root=HOME_DATA_ROOT, exclude_sessions=EXCLUDE_SESSIONS, num_eeg_channels=NUM_EEG_CHANNELS):
+    xs, ys, subject_ids, event_ids = [], [], [], []
+    
+    sessions = sorted([p for p in Path(home_root).iterdir() if p.is_dir()])
+    
+    for session_dir in sessions:
+        if session_dir.name in exclude_sessions:
+            print(f"Excluding session: {session_dir.name}")
+            continue
+            
+        issue = validate_session_name(session_dir.name)
+        if issue:
+            print(f"Warning for session {session_dir.name}: {issue}")
+            
+        try:
+            # Process individual session folder
+            x, y, _, events = create_home_only_dataset(str(session_dir), num_eeg_channels=num_eeg_channels)
+            
+            xs.append(x)
+            ys.append(y)
+            
+            # Map group ID (by session or by user based on data_config.GROUP_BY)
+            group_id = session_group_id(session_dir.name)
+            subject_ids.append(np.array([group_id] * len(y)))
+            
+            # Offset event IDs so boundaries don't overlap across sessions
+            offset = event_ids[-1][-1] + 1 if event_ids else 0
+            event_ids.append(events + offset)
+            
+        except Exception as err:
+            print(f"Skipping session {session_dir.name}: {err}")
+            continue
 
-    print(f"Main Dataset X shape: {x_combined.shape}")
-    print(f"Main Dataset Y shape: {y_combined.shape}")
+    if not xs:
+        raise ValueError(f"No valid session directories found in {home_root}")
 
-    # Shuffle data
-    gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
-    train_index, test_index = next(gss.split(x_combined, y_combined, groups=combined_subject_ids))
+    # Stack into single unified arrays across all sessions
+    x_combined = np.vstack(xs)
+    y_combined = np.concatenate(ys)
+    ids_combined = np.concatenate(subject_ids)
+    events_combined = np.concatenate(event_ids)
 
-    # Split for training
-    x_train = x_combined[train_index]
-    x_test = x_combined[test_index]
-    y_train = y_combined[train_index]
-    y_test = y_combined[test_index]
-        
-    return x_train, x_test, y_train, y_test
-
-def gaze_data(file):
-    data = pd.read_csv(file)
-    data = interpolate_missing_values(data, user_col = 'Participant ID')
-
-    gaze_features = ['gaze_x_norm', 'gaze_y_norm', 'left_pupil_mm', 'right_pupil_mm']
-    data = data.dropna(subset=gaze_features)
-
-    x = data[gaze_features]
-
-    y = data['task']
-
-    x_train, x_test, y_train, y_test = train_test_split(x, y, test_size=0.2, random_state=100)
-
-    return x_train, x_test, y_train, y_test
+    print(f"Successfully loaded {len(xs)} sessions | Total samples: {x_combined.shape[0]}")
+    return x_combined, y_combined, ids_combined, events_combined

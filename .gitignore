@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+
+# Data and trained models: keep the folders (via .gitkeep) but not their contents.
+# Recordings are personal biometric data; model files are regenerable.
+data/*
+!data/.gitkeep
+models/*
+!models/.gitkeep
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
