@@ -10,9 +10,9 @@ from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 from torch.utils.data import TensorDataset, DataLoader
 
-from data_config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id, validate_session_name
+from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id, validate_session_name
 
-from data_cleaning.data_prep import build_home_feature_row, home_eeg_channel_names, all_feature_columns, load_home_tested_data, combine_home_tested_data, create_home_only_dataset
+from light_ml.data_preprocessing.dataset import build_home_feature_row, home_eeg_channel_names, all_feature_columns, load_all_home_sessions, prepare_home_features, create_home_only_dataset
 
 WINDOW_LEN = 10
 class LSTMModule(nn.Module):
@@ -72,43 +72,6 @@ def make_windows(x, y, groups, window_len = WINDOW_LEN, stride = 1):
         return (np.empty((0, window_len, x.shape[1]), dtype = np.float32), np.empty(0, dtype = np.float32), np.empty(0, dtype = groups.dtype))
 
     return np.stack(xs).astype(np.float32), np.asarray(ys, dtype = np.float32), np.asarray(gs)
-
-def load_all_home_sessions(home_root, num_eeg_channels = NUM_EEG_CHANNELS, exclude_sessions = ()):
-    xs, ys, ids = [], [], []
-
-    for session_directory in sorted(p for p in Path(home_root).iterdir() if p.is_dir()):
-        if session_directory.name in exclude_sessions:
-            continue
-
-        issue = validate_session_name(session_directory.name)
-        if issue:
-            print(f"Warning {issue}")
-
-        try:
-            x, y, _, _ = create_home_only_dataset(str(session_directory), num_eeg_channels = num_eeg_channels)
-        except Exception as err:  # If incomplete dataset
-            print(f"Skipping session {session_directory.name}: {err}")
-            continue
- 
-        xs.append(x)
-        ys.append(y)
-        ids.append(np.array([session_directory.name] * len(y)))
- 
-    print(f"Loaded {len(xs)} sessions")
- 
-    return np.vstack(xs), np.concatenate(ys), np.concatenate(ids)
-
-def prepare_home_features(home_root, mlp_path, scaler_path, imputer_path, num_eeg_channels = NUM_EEG_CHANNELS ,exclude_sessions = ()):
-    mlp = joblib.load(mlp_path)
-    scaler = joblib.load(scaler_path)
-    imputer = joblib.load(imputer_path)
-
-    x_home, y_home, ids_home = load_all_home_sessions(home_root, num_eeg_channels, exclude_sessions)
-    x_scaled = scaler.transform(imputer.transform(x_home))
-    mlp_probabilities = mlp.predict_proba(x_scaled)[:, 1]
-    stacked = np.hstack([x_scaled, mlp_probabilities[:, None]])
-
-    return stacked, y_home.astype(int), ids_home
 
 @torch.no_grad()
 def prediction_windows(model, x_win, device = 'cpu', batch_size = 512):

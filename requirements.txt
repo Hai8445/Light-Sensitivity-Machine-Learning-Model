@@ -1,7 +1,9 @@
-scikit-learn >= 1.2
-joblib >= 1.2
+# python 3.10+ recommended
 numpy >= 2.0
-pandas >= 1.5
-scipy = 1.9
-torch >= 2.0
-
+scipy >= 1.13
+pandas >= 2.2.2
+scikit-learn >= 1.5
+imbalanced-learn >= 0.12
+joblib >= 1.2
+torch >= 2.3
+ 

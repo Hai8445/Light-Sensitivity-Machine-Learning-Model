@@ -13,8 +13,8 @@ import joblib
 import numpy as np
 from datetime import datetime
 
-from data_cleaning.data_prep import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset, create_home_only_dataset, all_feature_columns, home_eeg_channel_names
-from data_config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, BASE_MODEL_HOME_SESSION
+from light_ml.data_preprocessing.dataset import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset, create_home_only_dataset, all_feature_columns, home_eeg_channel_names
+from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, BASE_MODEL_HOME_SESSION
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)

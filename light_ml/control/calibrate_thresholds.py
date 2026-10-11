@@ -7,12 +7,12 @@ from pathlib import Path
 
 import numpy as np
 
-from data_config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, validate_session_name
+from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, validate_session_name
 
 def replay_session(session_path, mlp_path, scaler_path, imputer_path, lstm_path, window_size = 1):
-    from data_cleaning.data_prep import load_home_tested_data
-    from model_lstm_continuous import ContinuousLearning
-    from live_data_pipeline import LiveFeaturePipeline
+    from light_ml.data_preprocessing.dataset import load_home_tested_data
+    from light_ml.modelling.lstm import ContinuousLearning
+    from light_ml.pipeline.live_data_pipeline import LiveFeaturePipeline
 
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(session_path, num_eeg_channels = NUM_EEG_CHANNELS)
 
@@ -59,7 +59,7 @@ def replay_session(session_path, mlp_path, scaler_path, imputer_path, lstm_path,
 
 
 def simulate_states(values, high_threshold, low_threshold, **classifier_kwargs):
-    from lighting_control import Classifier
+    from light_ml.control.lighting_control import Classifier
 
     classifier = Classifier(high_threshold = high_threshold, low_threshold = low_threshold, **classifier_kwargs)
     time_in_state = Counter()

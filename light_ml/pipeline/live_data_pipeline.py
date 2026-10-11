@@ -3,16 +3,18 @@ from datetime import datetime, timedelta
 import threading
 from collections import deque
 import traceback
+import os
+import sys
 
 import numpy as np
 import pandas as pd
 
-from data_cleaning.data_cleaning import process_eeg_channels, compute_band_powers
-from data_cleaning.data_prep import home_eeg_channel_names, load_home_tested_data
-from data_config import NUM_EEG_CHANNELS, HOME_DATA_ROOT
+from light_ml.data_preprocessing.signal_processing import process_eeg_channels, compute_band_powers
+from light_ml.data_preprocessing.dataset import home_eeg_channel_names, load_home_tested_data, validate_session_name
+from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, EXCLUDE_SESSIONS, parse_session_name
 
-from model_lstm_continuous import ContinuousLearning
-from lighting_control import LightingMapper, Classifier, LightingRules, OverrideHandler
+from light_ml.modelling.lstm import ContinuousLearning
+from light_ml.control.lighting_control import LightingMapper, Classifier, LightingRules, OverrideHandler
 
 
 
@@ -51,7 +53,7 @@ class LiveFeaturePipeline:
     def __init__(self, learner,
                 mapper = None,
                 on_output = None,
-                num_eeg_channels = 8,
+                num_eeg_channels = NUM_EEG_CHANNELS,
                 window_size = 1,
                 eeg_fs = 256.1,
                 num_seconds_filter = 10,
@@ -132,7 +134,7 @@ class LiveFeaturePipeline:
                 time.sleep(sleep_for)
 
     def _process_tick(self, now, wall_time = None):
-        wall_time = datetime.now()
+        wall_time = wall_time or datetime.now()
         window_start = now - self.window_size
         eeg_window = self.eeg_buffer.window(now - self.filter_context_seconds, now)
         ecg_window = self.ecg_buffer.window(window_start, now)
@@ -180,10 +182,8 @@ class LiveFeaturePipeline:
         else:
             status = "maintained"
 
-        status = "SUSPENDED (manual override)" if suspended else ("CHANGED" if lighting_changed else "maintained")
-
         print(f"[{now: .1f} {wall_time:%H:%M}] P(high load) = {probability: .3f}{tag}, smoothed = {smoothed:.3f}, state = {state}, "
-                f"illuminance = {lux:.0f} lux | {cct:.0f} | {status}{tag}")
+                f"illuminance = {lux:.0f} lux | {cct:.0f} K | {status}{tag}")
 
         if self.on_output is not None:
             self.on_output(cct, lux, probability, smoothed, state, lighting_changed)
@@ -221,16 +221,32 @@ class LiveFeaturePipeline:
 
         return row
 
-if __name__ == "__main__":
-    home_tested_datapath = 'data/home_tested_data/24_07_2026_Test'
-    window_size = 1
+def list_replay_sessions(root = HOME_DATA_ROOT, exclude_sessions = EXCLUDE_SESSIONS):
+    folders = [d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))]
+    sessions = []
+    for name in folders:
+        if name in exclude_sessions:
+            print(f"Excluding session: {name}")
+            continue
+        issue = validate_session_name(name)
+        if issue:
+            print(f"Warning: {issue}")
+        sessions.append(name)
 
-    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_datapath)
-    median_reaction_time = nback_df['Reaction Time (Correct Targets)'].median()
+    def sort_key(name):
+        parsed = parse_session_name(name)
+        if parsed is None:
+            return (1, 0, '', 0, name)
+        
+        return (0, parsed['user_number'], parsed['date'].isoformat(), parsed['test_number'], name)
 
-    learner = ContinuousLearning(mlp_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', lstm_path = 'models/home_lstm.pt', num_eeg_channels = NUM_EEG_CHANNELS)
+    return sorted(sessions, key = sort_key)
+
+def replay_session(session_path, learner, window_size = 1):
     pipeline = LiveFeaturePipeline(learner, num_eeg_channels = NUM_EEG_CHANNELS, window_size = window_size)
-    
+    eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(session_path, num_eeg_channels = NUM_EEG_CHANNELS)
+
+    results = []
     eeg_channels = [f'EEG_Channel_{i}' for i in range(NUM_EEG_CHANNELS)]
     t0_datetime = eeg_df['datetime'].min()
     eeg_t = (eeg_df['unix_time'] - eeg_df['unix_time'].iloc[0]).values
@@ -257,7 +273,64 @@ if __name__ == "__main__":
         while i_nback < len(nback_t) and nback_t[i_nback] < tick:
             pipeline.push_nback_event(nback_t[i_nback], nback_values[i_nback])
             i_nback += 1
+
+        result = pipeline._process_tick(tick, wall_time = t0_datetime.to_pydatetime(warn = False) + timedelta(seconds = float(tick)))
+        if result is not None:
+            results.append(result)
+
+    return results, pipeline
+
+if __name__ == "__main__":
+    # If True, it will use previously learnt weights
+    # If False, it will use weights learnt from the newly made ANN in model_building.py
+    CARRY_LEARNING = True 
+    BASE_LSTM_PATH = 'models/home_lstm.pt'
+    
+    SINGLE_SESSION = None
+    if len(sys.argv) > 1:
+        SINGLE_SESSION = sys.argv[1]
  
-        pipeline._process_tick(tick, wall_time = t0_datetime.to_pydatetime(warn = False) + timedelta(seconds = float(tick)))
+    if SINGLE_SESSION:
+        if not os.path.isdir(os.path.join(HOME_DATA_ROOT, SINGLE_SESSION)):
+            available = sorted(d for d in os.listdir(HOME_DATA_ROOT) if os.path.isdir(os.path.join(HOME_DATA_ROOT, d)))
+            raise FileNotFoundError(f"No folder {SINGLE_SESSION!r} in {HOME_DATA_ROOT}. Available: {available}")
+        if SINGLE_SESSION in EXCLUDE_SESSIONS:
+            print(f"Note: {SINGLE_SESSION} is in EXCLUDE_SESSIONS.")
+        sessions = [SINGLE_SESSION]
+    else:
+        sessions = list_replay_sessions()
+    if not sessions:
+        raise ValueError(f"No sessions to replay in {HOME_DATA_ROOT} (after excluding {EXCLUDE_SESSIONS})")
+    print(f"Replaying {len(sessions)} sessions: {sessions}")
  
-    learner.save('models/continuous_lstm.pt')
+    weights_path = BASE_LSTM_PATH
+    summaries = []
+    for name in sessions:
+        print(f"\n{name}")
+        # A fresh learner per session resets its per-session state (running normaliser, window, EMA, replay buffer),
+        # using only the public constructor / save API. Only the LSTM weights can carry over.
+        learner = ContinuousLearning(mlp_path = 'models/master_data_model.pkl',
+                                     scaler_path = 'models/master_data_scaler.pkl',
+                                     imputer_path = 'models/master_data_imputer.pkl',
+                                     lstm_path = weights_path,
+                                     num_eeg_channels = NUM_EEG_CHANNELS)
+        try:
+            results, pipeline = replay_session(os.path.join(HOME_DATA_ROOT, name), learner)
+        except Exception:
+            print(f"Skipping session {name}:")
+            traceback.print_exc()
+            continue
+ 
+        saved_path = f'models/continuous_lstm_{name}.pt'
+        learner.save(saved_path)
+        if CARRY_LEARNING:
+            weights_path = saved_path
+ 
+        changes = sum(1 for r in results if r[5])
+        median_ms = 1000 * float(np.median(pipeline.decision_runtimes)) if pipeline.decision_runtimes else float('nan')
+        summaries.append((name, len(results), changes, median_ms))
+ 
+    print("\nSummary:")
+    for name, n_ticks, changes, median_ms in summaries:
+        print(f"{name}: {n_ticks} decisions, {changes} lighting changes, median decision time {median_ms:.2f} ms")
+
