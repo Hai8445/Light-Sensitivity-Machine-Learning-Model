@@ -1,4 +1,6 @@
 # python 3.10+ recommended
+
+# Model training
 numpy >= 2.0
 scipy >= 1.13
 pandas >= 2.2.2
@@ -6,4 +8,17 @@ scikit-learn >= 1.5
 imbalanced-learn >= 0.12
 joblib >= 1.2
 torch >= 2.3
- 
+
+# Live streaming
+pylsl
+brainflow
+
+# main.py requirememts
+# PsychoPy may not support NumPy 2 yet. If pip reports a conflict, install this
+# section in a separate environment from the one above (main.py only talks to
+# the rest through LSL and the saved files).
+
+psychopy
+tobii-research
+openpyxl
+opencv-python   # optional: webcam recording is skipped if missing

@@ -13,8 +13,10 @@ import joblib
 import numpy as np
 from datetime import datetime
 
-from light_ml.data_preprocessing.dataset import gaze_data, format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_eeg_dataset, create_main_dataset, create_home_only_dataset, all_feature_columns, home_eeg_channel_names
+from light_ml.data_preprocessing.dataset import format_open_source_data, load_home_tested_data, combine_home_tested_data, create_main_dataset, create_home_only_dataset, all_feature_columns, home_eeg_channel_names
 from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, BASE_MODEL_HOME_SESSION
+ 
+
 
 def home_tested_data_ml_model(data_path):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(data_path)
@@ -148,33 +150,6 @@ def open_source_data_ml_model(clare_path, home_tested_path):
     joblib.dump(classifier, 'models/master_data_model.pkl')
     joblib.dump(scaler, 'models/master_data_scaler.pkl')
     joblib.dump(imputer, 'models/master_data_imputer.pkl')
-
-
-def open_source_eeg_data_ml_model(open_source_path, home_tested_path):
-    x_train, x_test, y_train, y_test = create_main_eeg_dataset(open_source_path, home_tested_path)
-
-    # Flatten the tables to 1D
-    y_train = np.ravel(y_train)
-    y_test = np.ravel(y_test)
-
-    scaler = StandardScaler()
-    x_train_scaled = scaler.fit_transform(x_train)
-    x_test_scaled = scaler.transform(x_test)
-
-    rus = RandomUnderSampler(random_state=42)
-    x_train_scaled, y_train = rus.fit_resample(x_train_scaled, y_train)
-
-    # Train the Logistic Regression classifier, configure hyperparameters
-    classifier = MLPClassifier(
-        hidden_layer_sizes = (64, 32), # Two hidden layers, 64 neurons, 32 neurons
-        activation = 'relu', # Standard activation function, prevents "vanishing features (gradients)"
-        solver = 'adam',
-        max_iter = 500, # No of epochs (iterations)
-        random_state = 42,
-        verbose = True # Automatically print each iterations progress 
-        )
-
-    classifier.fit(x_train_scaled, y_train)
 
     # Evaluate the model
     testing_pred_y = classifier.predict(x_test_scaled)
