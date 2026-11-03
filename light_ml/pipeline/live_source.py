@@ -1,13 +1,14 @@
+import os
 import sys
 import threading
 import time
 import statistics
 from datetime import datetime
 
-BOARD_ID = None
+BOARD_ID = -1 # -1 if test board, 'COM3' if using Windows, {'serial_port': '/dev/cu.usbserial-XXXXXXXX'} on macOS, '/dev/ttyUSB0' on Linux
 BOARD_PARAMS = {}
 
-EEG_ROWS_MODE = 'loader'
+EEG_ROWS_MODE = 'board' # Change to 'loader' if actual board is being used, otherwise 'board'
 GAZE_STREAM_NAME = 'GazeStream'
 NBACK_STREAM_NAME = 'NBackEvents'
 
@@ -18,6 +19,7 @@ ECG_CHANNEL = 0
 LATENCY_SECONDS = 0.3
 STATUS_EVERY_SECONDS = 30
 STALE_AFTER_SECONDS = 3
+STALE_AFTER_OVERRIDES = {'NBack': 120}
 
 MODEL_PATHS = dict(
     mlp_path = 'models/master_data_model.pkl',
@@ -42,13 +44,14 @@ class StreamStatus:
         with self._lock:
             for name in self._count:
                 last = self._last[name]
+                stale_after = STALE_AFTER_OVERRIDES.get(name, STALE_AFTER_SECONDS)
 
-            if last is None:
-                parts.append(f"{name}: waiting")
-            elif now - last > STALE_AFTER_SECONDS:
-                parts.append(f"{name}: LOST ({now - last:.0f}s)")
-            else:
-                parts.append(f"{name}: ok ({self._count[name]})")
+                if last is None:
+                    parts.append(f"{name}: waiting")
+                elif now - last > stale_after:
+                    parts.append(f"{name}: LOST ({now - last:.0f}s)")
+                else:
+                    parts.append(f"{name}: ok ({self._count[name]})")
 
         return ' | '.join(parts)
 
@@ -56,7 +59,7 @@ def lsl_to_unix_offset(samples = 20):
     import pylsl
     offsets = []
     for _ in range(samples):
-        offsets.append(time.time() - pylsl.local_clocl())
+        offsets.append(time.time() - pylsl.local_clock())
         time.sleep(0.005)
 
     return statistics.median(offsets)
@@ -146,7 +149,7 @@ class BrainFlowSource(threading.Thread):
 
         board_rows = list(BoardShim.get_eeg_channels(self.board_id))
         board_ts_row = BoardShim.get_timestamp_channel(self.board_id)
-        
+
         if self.mode == 'loader':
             eeg_rows = list(range(self.num_channels))
             ts_row = self.timestamp_columns.get(self.num_channels, board_ts_row)
@@ -155,50 +158,54 @@ class BrainFlowSource(threading.Thread):
                 print("EEG warning: the training loader reads rows "
                     f"{eeg_rows} (timestamp {ts_row}) as EEG, but this board's EEG rows are "
                     f"{board_rows} (timestamp {board_ts_row}). Live data follows the loader "
-                    "so it matches training."
-                    f"Check the loader (instructions in DevGuide.md")
-            else:
-                eeg_rows = board_rows[:self.num_channels]
-                ts_row = board_ts_row
+                    "so it matches training. "
+                    "Check the loader (instructions in DevGuide.md)")
+        else:
+            eeg_rows = board_rows[:self.num_channels]
+            ts_row = board_ts_row
 
             if len(board_rows) < self.num_channels:
                 print(f"EEG board gives {len(board_rows)} EEG channels but NUM_EEG_CHANNELS = {self.num_channels}")
                 board.stop_stream(); board.release_session()
                 return
 
-            print(f"EEG streaming from board {self.board_id}: rows {eeg_rows}, timestamp row {ts_row}")
+        print(f"EEG streaming from board {self.board_id}: rows {eeg_rows}, timestamp row {ts_row}")
 
+        try:
+            while not self._stop_flag.is_set():
+                time.sleep(0.05)
+                data = board.get_board_data() # drains everything received 
+
+                if data.shape[1] == 0:
+                    continue
+
+                if max(eeg_rows + [ts_row]) >= data.shape[0]:
+                    print(f"[EEG] board only has {data.shape[0]} rows but rows {eeg_rows} + timestamp row {ts_row} were requested. Stopping EEG.")
+                    return
+
+                for j in range(data.shape[1]):
+                    self.handler(float(data[ts_row, j]), [float(v) for v in data[eeg_rows, j]])
+
+                self.status.hit('EEG', data.shape[1])
+        finally:
             try:
-                while not self._stop_flag.is_set():
-                    time.sleep(0.05)
-                    data = board.get_board_data() # drains everything received 
-
-                    if data.shape[1] == 0:
-                        continue
-
-                    for j in range(data.shape[1]):
-                        self.handler(float(data[ts_row, j]), [float(v) for v in data[eeg_rows, j]])
-
-                    self.status.hit('EEG', data.shape[1])
-            finally:
-                try:
-                    board.stop_stream()
-                    board.release_session()
-                except Exception:
-                    pass
+                board.stop_stream()
+                board.release_session()
+            except Exception:
+                pass
 
 def list_streams():
     import pylsl
     streams = pylsl.resolve_streams(wait_time = 2)
     if not streams:
-        print(f"No LSL streams found. Start main.py first")
+        print(f"No LSL streams found. Start DyLiOpt_new_code.py first")
     for s in streams:
         print(f"name = {s.name()!r:22} type = {s.type()!r:10} channels = {s.channel_count()} "
               f"rate = {s.nominal_srate()} source_id = {s.source_id()!r} host = {s.hostname()}")
 
 def run():
     if BOARD_ID is None:
-        sys.exit("Set BOARD_ID and BOARD_PARAMS at the top of live_sources.py first")
+        sys.exit("Set BOARD_ID and BOARD_PARAMS at the top of live_source.py first")
 
     from light_ml.config import NUM_EEG_CHANNELS
     from light_ml.data_preprocessing.dataset import BRAINFLOW_TIMESTAMP_COLUMN
@@ -225,7 +232,7 @@ def run():
     for source in sources:
         source.start()
     pipeline.start()
-    print(f"Running, start the devices and main.py. Ctrl C to stop \n")
+    print(f"Running, start the devices and DyLiOpt_new_code.py. Ctrl C to stop \n")
 
     try:
         while True:
@@ -241,6 +248,7 @@ def run():
         for source in sources:
             source.join(timeout = 2)
 
+        os.makedirs('models', exist_ok = True)
         path = f"models/live_lstm_{datetime.now():%Y%m%d_%H%M%S}.pt"
         learner.save(path)
         print(f"Saved the live model to {path}")
@@ -250,7 +258,3 @@ if __name__ == "__main__":
         list_streams()
     else:
         run()
-
-                
-
-    

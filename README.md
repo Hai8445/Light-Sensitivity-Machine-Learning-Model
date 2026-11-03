@@ -85,12 +85,14 @@ It marks each folder `OK` or `WARN` and shows how to rename a date-only name suc
 Run these from the project root (not from inside a subfolder):
 
 ```
-python -m light_ml.modelling.mlp                  # train the base model
-python -m light_ml.modelling.lstm                 # train the LSTM across all sessions
-python -m light_ml.live.pipeline                  # replay every session except EXCLUDE_SESSIONS
-python -m light_ml.live.pipeline <session_name>   # replay just one session
-python -m light_ml.control.calibrate_thresholds   # suggest state thresholds
-python -m light_ml.config                         # check session folder names
+python -m light_ml.modelling.mlp                        # train the base model
+python -m light_ml.modelling.lstm                       # train the LSTM across all sessions
+python -m light_ml.pipeline.live_data_pipeline          # replay every session except EXCLUDE_SESSIONS
+python -m light_ml.pipeline.live_data_pipeline <session_name>   # replay just one session
+python -m light_ml.pipeline.live_source                 # live run (set BOARD_ID / BOARD_PARAMS first)
+python -m light_ml.pipeline.live_source --list          # list the LSL streams currently visible
+python -m light_ml.control.calibrate_thresholds         # suggest state thresholds
+python -m light_ml.config                               # check session folder names
 ```
 
 ## Changing parameters: what to update
