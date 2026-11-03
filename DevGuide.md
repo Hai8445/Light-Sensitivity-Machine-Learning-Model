@@ -10,8 +10,10 @@ open or assumed — those are called out explicitly (see §11).
 
 ## 1. Project layout and file map
 
-All code lives in the `light_ml` package. Run everything **from the project
-root** with `python -m ...` (never from inside a subfolder): the imports look
+The models and live pipeline live in the `light_ml` package. The task battery
+(`DyLiOpt new code.py`, which replaced `main.py`) sits at the project root and
+talks to the package only through LSL and the saved files (§12). Run everything
+in `light_ml` **from the project root** with `python -m ...` (never from inside a subfolder): the imports look
 like `from light_ml.config import NUM_EEG_CHANNELS`, and paths such as `data/`
 and `models/` are relative to the root.
 
@@ -19,16 +21,18 @@ and `models/` are relative to the root.
 Light-Sensitivity-Machine-Learning-Model/
 ├── data/                        recordings (not tracked by git)
 │   ├── home_tested_data/        one subfolder per session (§6)
-│   └── open_source_data/        CLARE_dataset/, sam_40_dataset/
+│   └── open_source_data/        CLARE_dataset/
 ├── models/                      trained .pkl / .pt files (not tracked by git)
-├── docs/
-│   └── DevGuide.md              this file
+├── DyLiOpt new code.py          task battery: Tobii, N-back etc., LSL markers/gaze/N-back streams
+├── enocean_lighting.py          luminaire control over the EnOcean stick (imported by DyLiOpt)
+├── DevGuide.md                  this file
 ├── README.md
 ├── requirements.txt
+├── check_imports.py
 ├── .gitignore
 └── light_ml/
     ├── config.py
-    ├── preprocessing/
+    ├── data_preprocessing/
     │   ├── signal_processing.py
     │   └── dataset.py
     ├── modelling/
@@ -37,8 +41,9 @@ Light-Sensitivity-Machine-Learning-Model/
     ├── control/
     │   ├── lighting_control.py
     │   └── calibrate_thresholds.py
-    └── live/
-        └── pipeline.py
+    └── pipeline/
+        ├── live_data_pipeline.py
+        └── live_source.py
 ```
 
 The rest of this guide refers to files by their short name (`config.py`,
@@ -48,11 +53,12 @@ The rest of this guide refers to files by their short name (`config.py`,
 |---|---|---|
 | `config.py` | `config.py` | **Project parameters you are most likely to change** (EEG channel count, data folder, which sessions to use) and the session folder-naming helpers. Run `python -m light_ml.config` to check your session folder names. |
 | `lighting_control.py` | `control/` | The lighting side: the spec's lighting values (lux/CCT limits and rule values), state detection (`Classifier`, also available as `StateClassifier`), the spec rules (`LightingRules`), the set-point holder (`LightingMapper`) and manual override handling (`OverrideHandler`). The parameter block at the top is where the lighting values are edited. |
-| `signal_processing.py` | `preprocessing/` | Low-level signal processing: filters (bandpass/lowpass/highpass/notch), Welch's-method band power, z-score normalization. No knowledge of "subjects" or "features" — just signal math. |
-| `dataset.py` | `preprocessing/` | Turning raw CSV/`.mat` exports into feature matrices: loading CLARE and home-tested data, the feature-extractor system, and the dataset-builder functions (`create_main_dataset`, `create_home_only_dataset`, `create_clare_dataset`). |
+| `signal_processing.py` | `data_preprocessing/` | Low-level signal processing: filters (bandpass/lowpass/highpass/notch), Welch's-method band power, z-score normalization. No knowledge of "subjects" or "features" — just signal math. |
+| `dataset.py` | `data_preprocessing/` | Turning raw CSV/`.mat` exports into feature matrices: loading CLARE and home-tested data, the feature-extractor system, and the dataset-builder functions (`create_main_dataset`, `create_home_only_dataset`, `create_clare_dataset`). |
 | `mlp.py` | `modelling/` | Training and fine-tuning the classical (scikit-learn `MLPClassifier`) model. Entry points: `open_source_data_ml_model` (train the base model on CLARE + home data), `transfer_learning_home_data` (fine-tune the base model on one home session). |
 | `lstm.py` | `modelling/` | The LSTM that sits on top of the MLP for continuous/streaming use — takes a window of recent per-second predictions and models how load changes over time. Also has the batch trainer (`train_home_lstm`) for training it across many home sessions at once. |
-| `pipeline.py` | `live/` | Wires live (or replayed) sensor data into `ContinuousLearning`, one tick at a time, then turns the smoothed output into a lighting state and set-point using `lighting_control.py`. |
+| `live_data_pipeline.py` | `pipeline/` | Wires live (or replayed) sensor data into `ContinuousLearning`, one tick at a time, then turns the smoothed output into a lighting state and set-point using `lighting_control.py`. Its `__main__` replays recorded sessions. |
+| `live_source.py` | `pipeline/` | The live inputs: EEG from the board through BrainFlow, and ECG, gaze and N-back events from LSL streams. It feeds `live_data_pipeline.py` (§12). Run it with `python -m light_ml.pipeline.live_source`. |
 | `calibrate_thresholds.py` | `control/` | Replays the home sessions and suggests the state thresholds, with a confidence check (see §8). |
 
 ### Running
@@ -60,18 +66,22 @@ The rest of this guide refers to files by their short name (`config.py`,
 ```
 python -m light_ml.modelling.mlp                  # train the base model
 python -m light_ml.modelling.lstm                 # train the LSTM across all sessions
-python -m light_ml.live.pipeline                  # replay every non-excluded session
-python -m light_ml.live.pipeline <session_name>   # replay just one session
+python -m light_ml.pipeline.live_data_pipeline    # replay every non-excluded session
+python -m light_ml.pipeline.live_data_pipeline <session_name>   # replay just one session
+python -m light_ml.pipeline.live_source           # live run (set BOARD_ID / BOARD_PARAMS first, §12)
+python -m light_ml.pipeline.live_source --list    # list the LSL streams currently visible
 python -m light_ml.control.calibrate_thresholds   # suggest state thresholds
 python -m light_ml.config                         # check session folder names
+python "DyLiOpt new code.py"                      # task battery (PsychoPy environment)
 ```
 
 ### Adding a new module
 
 Put it in the subpackage that matches its job (signal maths and feature
-building in `preprocessing/`, models in `modelling/`, lighting logic in
-`control/`, streaming code in `live/`) and import it with the full path, e.g.
-`from light_ml.preprocessing.dataset import all_feature_columns`. A new
+building in `data_preprocessing/`, models in `modelling/`, lighting logic in
+`control/`, streaming and live-input code in `pipeline/`) and import it with the
+full path, e.g.
+`from light_ml.data_preprocessing.dataset import all_feature_columns`. A new
 subpackage needs an empty `__init__.py`.
 
 ## 2. What to update
@@ -83,7 +93,7 @@ place listed; nothing else needs touching.
 |---|---|---|---|
 | Number of EEG channels | `NUM_EEG_CHANNELS` | `config.py` | **Retrain everything** (§4). If the board is new, also add its timestamp column to `BRAINFLOW_TIMESTAMP_COLUMN` in `dataset.py`. |
 | Folder that holds the sessions | `HOME_DATA_ROOT` | `config.py` | Nothing. |
-| Which sessions the replay runs | `EXCLUDE_SESSIONS` (skipped), or pass one folder name: `python -m light_ml.live.pipeline <session_name>` | `config.py` / command line | Nothing. `REPLAY_SESSION` is still defined in `config.py`, but `pipeline.py` no longer reads it. |
+| Which sessions the replay runs | `EXCLUDE_SESSIONS` (skipped), or pass one folder name: `python -m light_ml.pipeline.live_data_pipeline <session_name>` | `config.py` / command line | Nothing. `REPLAY_SESSION` is still defined in `config.py`, but `live_data_pipeline.py` no longer reads it. |
 | Sessions the LSTM trainer skips | `EXCLUDE_SESSIONS` | `config.py` | Retrain the LSTM. |
 | Home session used to train the base model | `BASE_MODEL_HOME_SESSION` | `config.py` | Retrain the base model. |
 | How train/test is split for the LSTM | `GROUP_BY` (`'session'` or `'user'`) | `config.py` | Retrain the LSTM. `'user'` needs at least 2 users (§6). |
@@ -96,8 +106,13 @@ place listed; nothing else needs touching.
 | How much the probability is smoothed | `ema_alpha` (default `0.2`) | `ContinuousLearning(...)` in `lstm.py` | Nothing. |
 | LSTM window length | `WINDOW_LEN` | `lstm.py` | Retrain the LSTM. |
 | Online learning speed | `learning_rate`, `update_every`, `replay_size` | `ContinuousLearning(...)` in `lstm.py` | Nothing. |
-| Where occupancy comes from | `occupancy_fn` | `LiveFeaturePipeline(...)` in `pipeline.py` | Nothing. Defaults to "always occupied". |
+| Where occupancy comes from | `occupancy_fn` | `LiveFeaturePipeline(...)` in `live_data_pipeline.py` | Nothing. Defaults to "always occupied". |
 | EEG frequency bands | `EEG_BANDS` | `dataset.py` | **Retrain everything** (§5). |
+| EEG board for live runs | `BOARD_ID`, `BOARD_PARAMS` | `live_source.py` (top) | Nothing. Use the board that recorded the training data (§12). |
+| How live EEG rows are read | `EEG_ROWS_MODE` (`'loader'` follows the training loader, anything else uses the board's own EEG rows) | `live_source.py` (top) | Nothing. See §12 before changing it. |
+| LSL stream names, ECG stream and channel | `GAZE_STREAM_NAME`, `NBACK_STREAM_NAME`, `ECG_STREAM_NAME`, `ECG_STREAM_TYPE`, `ECG_CHANNEL` | `live_source.py` (top) | Names must match what the task battery publishes. |
+| Models the live run loads | `MODEL_PATHS` | `live_source.py` (top) | Nothing. |
+| Live delay, status line, stale-stream limits | `LATENCY_SECONDS`, `STATUS_EVERY_SECONDS`, `STALE_AFTER_SECONDS`, `STALE_AFTER_OVERRIDES` | `live_source.py` (top) | Nothing. |
 
 **What needs retraining after a change:** anything that changes the *inputs* a saved
 model was trained on — the channel count, the EEG bands, the feature extractors, or
@@ -315,7 +330,6 @@ data/
 │       └── ...
 └── open_source_data/
     ├── CLARE_dataset/
-    └── sam_40_dataset/
 ```
 
 ### Folder naming
@@ -445,13 +459,15 @@ How it behaves:
   because there is no sensor. An unoccupied room is left alone.
 - **Output callback:** `on_output(cct, lux, probability, smoothed, state, lighting_changed)`.
   Send a command to the luminaire only when `lighting_changed` is true.
-- **The replay clock.** The `__main__` replay in `pipeline.py`
+  `live_source.py` does not pass an `on_output` yet, so a live run currently
+  only prints its lux and CCT values and sends nothing to the luminaire (§12).
+- **The replay clock.** The `__main__` replay in `live_data_pipeline.py`
   simulates the time of day from the session's start time, and prints it on
   every line. A session recorded before 15:00 will never trigger the Relaxed
   rule, however calm the occupant.
 - **Decision runtime** is recorded in `pipeline.decision_runtimes` for the
   optimiser-runtime KPI.
-- **Replaying sessions.** `python -m light_ml.live.pipeline` replays every
+- **Replaying sessions.** `python -m light_ml.pipeline.live_data_pipeline` replays every
   session under `HOME_DATA_ROOT` except those in `EXCLUDE_SESSIONS`, in
   chronological order (user, date, test number). Pass a folder name to replay just
   one. Each session gets a fresh pipeline and a fresh `ContinuousLearning`, so the
@@ -538,6 +554,17 @@ is needed for `SimpleImputer(keep_empty_features=True)`, used in `mlp.py`.
 `imbalanced-learn` provides `imblearn` (SMOTE and `RandomUnderSampler`), which
 `mlp.py` imports.
 
+`requirements.txt` has two sections. The first (training and live streaming,
+including `pylsl` and `brainflow`) is the `light_ml` environment. The second
+(PsychoPy, Tobii, openpyxl, opencv) is for the task battery,
+`DyLiOpt new code.py`, which also needs `pylsl` and `enocean_lighting.py` next
+to it. PsychoPy and the Tobii SDK often support only older Python versions and
+may not support NumPy 2, so if pip reports a conflict, install the second
+section into a separate environment. The two programs only talk through LSL and
+the saved files, so they can run in different environments, and even on
+different machines on the same network (LSL needs the same subnet and open
+UDP ports).
+
 `data/` and `models/` are not tracked by git (see `.gitignore`), so a fresh
 clone has to be given its recordings, and the trained model files are rebuilt
 with the training commands in §1. Each folder keeps a `.gitkeep` file so it
@@ -559,6 +586,17 @@ is missing.
 - **No ECG/HRV and no lighting logs yet.** Lighting inputs are not model inputs,
   and the NSGA-II optimiser, energy objective and comfort score from the spec
   are not built.
+- **Live luminaire output is not wired.** A live run decides and prints lighting
+  values but sends nothing to the luminaire (§12). The EnOcean stick can only be
+  opened by one program, and the task battery already uses it.
+- **ECG is not streamed live yet.** The ECG input stays at `waiting` and the
+  imputer fills its features.
+- **Live N-back reaction times are not stimulus-locked.** The task battery's
+  keyboard clock is never reset per trial, so `rt` is time since the keyboard was
+  created. Training subtracts `task_time * 1000` to compensate, and the live
+  stream sends the same corrected value. It is an approximation that drifts
+  between tasks and runs, but the median split still works.
+- **EEG row mapping needs checking** (§12).
 - **Weak model signal.** On the current data the probability barely separates
   slow from fast reactions (AUC about 0.58 with a wide interval). Treat the
   lighting side as a demonstration of the control logic until there are more
@@ -569,3 +607,107 @@ is missing.
   use `load_all_home_sessions` — it's still single-session. Extending it
   to real multi-subject home data is separate work from the LSTM side,
   which already supports it.
+
+## 12. Live run: task battery to live pipeline
+
+### How the pieces connect
+
+```
+DyLiOpt new code.py  --LSL-->  live_source.py  -->  LiveFeaturePipeline  -->  ContinuousLearning (MLP + LSTM)
+  (Tobii, N-back)                  ^                                               |
+                                   |                                               v
+EEG board --BrainFlow--------------+                                     Classifier -> LightingRules -> LightingMapper
+ECG app --LSL (type EKG)-----------+
+```
+
+`live_source.py` runs one thread per input. Each calls a `push_*` method on the
+pipeline with a Unix timestamp. Every second the pipeline cuts the most recent
+window from its buffers, builds one feature row (the same band-power, ECG and gaze
+features used in training), and calls `ContinuousLearning.observe()`. That is the
+LSTM step. `DelayedPipeline` in `live_source.py` evaluates each tick
+`LATENCY_SECONDS` (0.3 s) in the past, so slightly late samples are still in the
+window.
+
+### Streams
+
+The task battery publishes four LSL outlets:
+
+| Stream | Type | Contents |
+|---|---|---|
+| `TriggerStream` | Markers | numeric event codes (int32) |
+| `TriggerStreamLabels` | Markers | `<code>:<label>` text |
+| `GazeStream` | Gaze | gaze x, gaze y, left pupil, right pupil; irregular rate; valid samples only |
+| `NBackEvents` | NBack | reaction time (ms) of each correct target in the real run (not practice), as `RT - task_time * 1000`, matching `load_home_tested_data` |
+
+The last two are what `live_source.py` subscribes to, together with an ECG stream
+(type `EKG`) from your ECG app, if you have one. Marker streams are published for
+other recorders; the live pipeline does not read them. EEG does not use LSL: it is
+read from the board by BrainFlow.
+
+Timestamps: LSL stamps are converted to Unix time with an offset measured once at
+start-up (`lsl_to_unix_offset`), so they line up with BrainFlow's Unix timestamps
+when both run on one machine. Across machines, keep the clocks synchronised (NTP).
+
+### Board settings
+
+Set `BOARD_ID` and `BOARD_PARAMS` at the top of `live_source.py`. They are passed to
+BrainFlow, so the board must be the one that recorded the training data.
+
+| Device | `BOARD_ID` | `BOARD_PARAMS` |
+|---|---|---|
+| OpenBCI Cyton (USB dongle) | `0` | `{'serial_port': <port>}` |
+| OpenBCI Cyton + Daisy | `2` | same (needs `NUM_EEG_CHANNELS = 16` and retrained models) |
+| Synthetic board (no hardware) | `-1` | `{}` (also set `EEG_ROWS_MODE = 'board'`) |
+
+The keys of `BOARD_PARAMS` are attribute names of BrainFlow's `BrainFlowInputParams`
+(`serial_port`, `ip_address`, `mac_address`, ...). Close any other program that has
+the board open first.
+
+### EEG row mapping (check this)
+
+Training reads the BrainFlow CSV with `load_home_tested_data`, which treats columns
+`0 .. NUM_EEG_CHANNELS-1` as EEG and takes the timestamp from
+`BRAINFLOW_TIMESTAMP_COLUMN`. A live board reports its EEG rows through
+`BoardShim.get_eeg_channels(BOARD_ID)`. On a Cyton these are rows 1-8, with row 0
+being a packet counter, so the training loader may be reading the packet counter as
+EEG channel 0.
+
+With `EEG_ROWS_MODE = 'loader'` (the default) the live run reads the same rows as
+training, so live and training features stay consistent, and it prints an
+`EEG warning` when those rows differ from the board's EEG rows. If you see that
+warning:
+1. Print `BoardShim.get_eeg_channels(BOARD_ID)` and compare it with the columns in a
+   raw BrainFlow CSV to confirm which columns are really EEG.
+2. If the loader is wrong, fix the column mapping in `load_home_tested_data`,
+   retrain everything (§5), and then set `EEG_ROWS_MODE = 'board'`.
+
+### What a live run does
+
+- Prints `Streams -> EEG: ok | ECG: waiting | Gaze: ok | NBack: ok` every
+  `STATUS_EVERY_SECONDS`. A stream shows `LOST` after `STALE_AFTER_SECONDS` of
+  silence. N-back only produces events on correct hits, so it has its own limit
+  in `STALE_AFTER_OVERRIDES` (120 s).
+- Warms up for about 30 s (the longer of `WINDOW_LEN` and the normaliser's minimum
+  count), then prints one line per second: P(high load), smoothed value, state, lux
+  and CCT.
+- Trains online from N-back labels. The labeller (`RunningMedianLabeler`) waits for
+  10 reaction times and then labels each one slow or fast against the running
+  median.
+- Saves the live LSTM weights to `models/live_lstm_<timestamp>.pt` on Ctrl C. It
+  never overwrites `home_lstm.pt`.
+
+### Running it
+
+1. Train the models if they do not exist (`mlp`, then `lstm`; §5).
+2. Start the task battery.
+3. `python -m light_ml.pipeline.live_source --list` should show the four streams
+   (`GazeStream` carries data once the eye tracker starts, `NBackEvents` only during
+   the real N-back task).
+4. `python -m light_ml.pipeline.live_source`.
+
+### Sending commands to the luminaire
+
+Not done yet. Pass an `on_output` callback to `LiveFeaturePipeline` and send a
+command only when `lighting_changed` is true (§7). The EnOcean stick can be opened
+by only one program, so route live commands through the task battery's
+`enocean_lighting.py` session or run perturbation and live control separately.
