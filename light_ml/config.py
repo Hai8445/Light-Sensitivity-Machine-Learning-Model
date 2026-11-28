@@ -1,14 +1,20 @@
 import os
 import re
 from datetime import datetime
-NUM_EEG_CHANNELS = 8
+NUM_EEG_CHANNELS = 30
+EEG_FS = 250
+EEG_EXCLUDE_CHANNELS = ('M1', 'M2')
+
 HOME_DATA_ROOT = 'data/home_tested_data'
+RAW_DATA_ROOT = 'raw_data'
+
+LABEL_TASK = 'N-back'
 
 GROUP_BY = 'session'
-EXCLUDE_SESSIONS = ('user_1_23_07_2026_test_1',)
-REPLAY_SESSION = 'user_1_24_07_2026_test_1'
-BASE_MODEL_HOME_SESSION = 'user_1_23_07_2026_test_1'
-
+EXCLUDE_SESSIONS = ()
+REPLAY_SESSION = 'user_3_20_10_2026_test_2'
+BASE_MODEL_HOME_SESSION = 'user_3_20_10_2026_test_1'
+ 
 SESSION_NAME_FORMAT = 'user_<n>_<DD>_<MM>_<YYYY>_test_<n>'
 _SESSION_NAME_PATTERN = re.compile(r'^user_(\d+)_(\d{2})_(\d{2})_(\d{4})_test_(\d+)$')
 _OLD_DATE_ONLY_PATTERN = re.compile(r'^(\d{2})_(\d{2})_(\d{4})_Test$', re.IGNORECASE)

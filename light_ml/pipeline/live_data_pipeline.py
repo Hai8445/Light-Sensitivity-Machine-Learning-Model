@@ -11,7 +11,7 @@ import pandas as pd
 
 from light_ml.data_preprocessing.signal_processing import process_eeg_channels, compute_band_powers
 from light_ml.data_preprocessing.dataset import home_eeg_channel_names, load_home_tested_data, validate_session_name
-from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, EXCLUDE_SESSIONS, parse_session_name
+from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, EXCLUDE_SESSIONS, parse_session_name, EEG_FS
 
 from light_ml.modelling.lstm import ContinuousLearning
 from light_ml.control.lighting_control import LightingMapper, Classifier, LightingRules, OverrideHandler
@@ -55,7 +55,7 @@ class LiveFeaturePipeline:
                 on_output = None,
                 num_eeg_channels = NUM_EEG_CHANNELS,
                 window_size = 1,
-                eeg_fs = 256.1,
+                eeg_fs = EEG_FS,
                 num_seconds_filter = 10,
                 state_classifier = None,
                 rules = None,
@@ -251,7 +251,10 @@ def replay_session(session_path, learner, window_size = 1):
     t0_datetime = eeg_df['datetime'].min()
     eeg_t = (eeg_df['unix_time'] - eeg_df['unix_time'].iloc[0]).values
     eeg_values = eeg_df[eeg_channels].values
-    ecg_t = (ecg_df['lsl_time'] - ecg_df['lsl_time'].min()).values
+    if 'unix_time' in ecg_df.columns:
+        ecg_t = (ecg_df['unix_time'] - eeg_df['unix_time'].iloc[0]).values
+    else:
+        ecg_t = (ecg_df['lsl_time'] - ecg_df['lsl_time'].min()).values
     ecg_values = ecg_df['ekg_mv'].values
     gaze_t = (gaze_df['datetime'] - t0_datetime).dt.total_seconds().values
     gaze_values = gaze_df[['gaze_x_norm', 'gaze_y_norm', 'left_pupil_mm', 'right_pupil_mm']].values

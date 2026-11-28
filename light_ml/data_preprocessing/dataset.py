@@ -2,7 +2,7 @@
 import pandas as pd
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
 from light_ml.data_preprocessing.signal_processing import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels, compute_band_powers, user_specific_zscore_normalisation
-from light_ml.config import NUM_EEG_CHANNELS, validate_session_name, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id
+from light_ml.config import NUM_EEG_CHANNELS, EEG_FS, validate_session_name, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id
 
 import glob
 import os
@@ -143,74 +143,46 @@ def format_open_source_data(data_path):
  
     return x_train, x_test, y_train, y_test
 
-# Split data into training and testing sets
-# def data_splitting(data = data):
-#     input_data = data.drop[dependant_variables]
-#     output_data = data[dependant_variables]
+SESSION_FILES = {'eeg': 'eeg.csv', 'ecg': 'ecg.csv', 'gaze': 'gaze.csv', 'nback': 'nback.csv'}
 
-#     x_train, x_test, y_train, y_test = train_test_split(input_data, output_data, test_size= 0.2, random_state = 100)
-
-#     return x_train, x_test, y_train, y_test
 def load_home_tested_data(folder_path, num_eeg_channels = NUM_EEG_CHANNELS, timestamp_col_index = None):
-    if timestamp_col_index is None:
-        if num_eeg_channels not in BRAINFLOW_TIMESTAMP_COLUMN:
-            raise ValueError(f"No Brainflow timestamp column for {num_eeg_channels} channels")
-        
-        timestamp_col_index = BRAINFLOW_TIMESTAMP_COLUMN[num_eeg_channels]
-            
-    brainflow_file = glob.glob(os.path.join(folder_path, "*BrainFlow*.csv"))[0]
-    ekg_file = glob.glob(os.path.join(folder_path, "*ekg*.csv"))[0]
-    gaze_file = glob.glob(os.path.join(folder_path, "*GAZE_TRACKING*.csv"))[0]
-    nback_file = glob.glob(os.path.join(folder_path, "*SUMMARY*NBACK_raw*.csv"))[0]
-
-    # Load EEG
-    # with open(brainflow_file, 'rb') as f:
-    #     raw = f.readline()
-    # print(raw)
-
-    eeg_df = pd.read_csv(brainflow_file, sep = '\t', header = None, engine = 'python', quoting=csv.QUOTE_NONE)
-
-    first_col = eeg_df.columns[0]
-    last_col = eeg_df.columns[-1]
-
-    eeg_df[first_col] = eeg_df[first_col].astype(str).str.replace('"', '', regex = False).astype(float)
-    eeg_df[last_col] = eeg_df[last_col].astype(str).str.replace('"', '', regex = False).astype(float)
-
-    # print(eeg_df.shape)
-    # print(eeg_df.iloc[0].tolist())
-
-    eeg_cols = {i: f'EEG_Channel_{i}' for i in range(num_eeg_channels)}
-    eeg_cols[timestamp_col_index] = 'unix_time'
-    eeg_df = eeg_df.rename(columns = eeg_cols)
-
-    # eeg datetime mismatched, correct to UK Timezone
-    eeg_df['datetime'] = pd.to_datetime(eeg_df['unix_time'], unit='s', utc=True).dt.tz_convert('Europe/London').dt.tz_localize(None)
-
-    # Create EEG Channels
+    paths = {key: os.path.join(folder_path, name) for key, name in SESSION_FILES.items()}
+    missing = [p for p in paths.values() if not os.path.exists(p)]
+    if missing:
+        raise FileNotFoundError(f"{folder_path} is missing {missing}. Run: python -m light_ml.data_preprocessing.prepare_sessions")
+ 
+    # Load EEG (already cropped to the block and resampled to EEG_FS by prepare_sessions.py)
+    eeg_df = pd.read_csv(paths['eeg'])
     eeg_channels = [f'EEG_Channel_{i}' for i in range(num_eeg_channels)]
+    found = [c for c in eeg_df.columns if c.startswith('EEG_Channel_')]
+    absent = [c for c in eeg_channels if c not in eeg_df.columns]
+    if absent:
+        raise ValueError(f"{paths['eeg']} has {len(found)} EEG channels but NUM_EEG_CHANNELS = {num_eeg_channels}. "
+                         "Re-run prepare_sessions.py or change NUM_EEG_CHANNELS in config.py (then retrain).")
 
-    # Filter data
-    eeg_df = process_eeg_channels(eeg_df, eeg_column = eeg_channels)
-
-    # Load ECG
-    ecg_df = pd.read_csv(ekg_file)
-    # Keep raw data and LSL time
-    ecg_df = ecg_df[['lsl_time', 'ekg_mv']]
-
+    eeg_df['datetime'] = pd.to_datetime(eeg_df['unix_time'], unit='s', utc=True).dt.tz_convert('Europe/London').dt.tz_localize(None)
+ 
+    # Filter data (fs must match the rate the file was written at)
+    eeg_df = process_eeg_channels(eeg_df, eeg_column = eeg_channels, fs = EEG_FS)
+ 
+    # Load ECG (unix_time + ekg_mv)
+    ecg_df = pd.read_csv(paths['ecg'])[['unix_time', 'ekg_mv']]
+ 
     # Load Gaze data
-    gaze_df = pd.read_csv(gaze_file)
+    gaze_df = pd.read_csv(paths['gaze'])
     gaze_df['datetime'] = pd.to_datetime(gaze_df['UK Time'])
     gaze_features = ['gaze_x_norm', 'gaze_y_norm', 'left_pupil_mm', 'right_pupil_mm']
     # Drop missing data
     gaze_df = gaze_df[['datetime'] + gaze_features].dropna()
-
+ 
     # Load Labels
-    nback_df = pd.read_csv(nback_file)
+    nback_df = pd.read_csv(paths['nback'])
     nback_df['datetime'] = pd.to_datetime(nback_df['UK Time'])
-    nback_df['Reaction Time (Correct Targets)'] = nback_df['Reaction Time (Correct Targets)'] - nback_df['task_time'] * 1000
-    # Extract Labels we want to predict
-    labels = nback_df[['datetime', 'Target vs Non-target Trial', 'Reaction Time (Correct Targets)']]
 
+    nback_df['Reaction Time (Correct Targets)'] = nback_df['Reaction Time (Correct Targets)'] - nback_df['task_time'] * 1000
+    # Extract labels we want to predict
+    labels = nback_df[['datetime', 'Target vs Non-target Trial', 'Reaction Time (Correct Targets)']]
+ 
     return eeg_df, ecg_df, gaze_df, labels
 
 def create_home_only_dataset(home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS):
@@ -278,16 +250,21 @@ def eeg_band_power_features(df, channels, fs, window = '1s', group_col = None):
     return result
 
 
-def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1s', eeg_fs = 256.1, num_eeg_channels = NUM_EEG_CHANNELS):
+def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1s', eeg_fs = EEG_FS, num_eeg_channels = NUM_EEG_CHANNELS):
     # Set the datetime column
     eeg_df = eeg_df.set_index('datetime').sort_index()
     gaze_df = gaze_df.set_index('datetime').sort_index()
     nback_df = nback_df.set_index('datetime').sort_index()
 
-    session_start_walltime = eeg_df.index.min()
-    lsl_time_at_start = ecg_df['lsl_time'].min()
+    ecg_df = ecg_df.copy()
 
-    ecg_df['datetime'] = session_start_walltime + pd.to_timedelta(ecg_df['lsl_time'] - lsl_time_at_start, unit='s')
+    if 'unix_time' in ecg_df.columns:
+        ecg_df['datetime'] = pd.to_datetime(ecg_df['unix_time'], unit='s', utc=True).dt.tz_convert('Europe/London').dt.tz_localize(None)
+    else:
+        session_start_walltime = eeg_df.index.min()
+        lsl_time_at_start = ecg_df['lsl_time'].min()
+        ecg_df['datetime'] = session_start_walltime + pd.to_timedelta(ecg_df['lsl_time'] - lsl_time_at_start, unit='s')
+
     ecg_df = ecg_df.set_index('datetime').sort_index()
 
     # Use Welch's method to resample EEG data
@@ -421,7 +398,7 @@ def load_clare_dataset(file_path, fs = 250):
     else:
         return pd.DataFrame()
     
-def create_clare_dataset(clare_path, num_eeg_channels = 8):
+def create_clare_dataset(clare_path, num_eeg_channels = NUM_EEG_CHANNELS):
     clare_df = load_clare_dataset(clare_path)
     columns = all_feature_columns(home_eeg_channel_names(num_eeg_channels))
     clare_rows = [build_clare_feature_row(row) for _, row in clare_df.iterrows()]
@@ -434,7 +411,7 @@ def create_clare_dataset(clare_path, num_eeg_channels = 8):
 
 def create_main_dataset(clare_path, home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS):
     # Retrieve clare data
-    x_clare, y_clare, clare_ids = create_clare_dataset(clare_path)
+    x_clare, y_clare, clare_ids = create_clare_dataset(clare_path, num_eeg_channels = NUM_EEG_CHANNELS)
 
     # Retrieve and format home tested data
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path, num_eeg_channels = num_eeg_channels)
