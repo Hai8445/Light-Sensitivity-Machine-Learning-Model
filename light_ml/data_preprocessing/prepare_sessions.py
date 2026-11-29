@@ -3,17 +3,25 @@ import glob
 import json
 import os
 import re
+import zipfile
+import xml.etree.ElementTree as ET
 from fractions import Fraction
 
 import numpy as np
 import pandas as pd
 import scipy.signal
 
-from light_ml.config import NUM_EEG_CHANNELS, EEG_FS, EEG_EXCLUDE_CHANNELS, RAW_DATA_ROOT, HOME_DATA_ROOT, LABEL_TASK
+from light_ml.config import NUM_EEG_CHANNELS, EEG_FS, EEG_EXCLUDE_CHANNELS, RAW_DATA_ROOT, HOME_DATA_ROOT, LABEL_TASK, LABEL_TASKS, ALL_TASKS, QUESTIONNAIRE_TASK_GROUPS, TLX_COLUMNS_BY_GROUP, RATINGS_CSV, LIGHTING_DOC
 
 LONDON = 'Europe/London'
 GAZE_COLUMNS = ['gaze_x_norm', 'gaze_y_norm', 'left_pupil_mm', 'right_pupil_mm']
-NBACK_COLUMNS = ['UK Time', 'Target vs Non-target Trial', 'Reaction Time (Correct Targets)', 'task_time', 'ResultType']
+TASK_SHEETS = {'PVT': ('PVT_raw', 'Reaction Time (RT)', False),
+               'N-back': ('NBACK_raw', 'Reaction Time (Correct Targets)', True),
+               'Stroop': ('STROOP_raw', 'Reaction Time (GO trials)', True)}
+BLOCK_RATING_COLUMNS = ['PA_Start', 'NA_Start', 'PA_End', 'NA_End', 'KSS_Start', 'KSS_End', 'VisComfort_Begin', 'VisComfort_End', 'Brightness_Begin', 'Brightness_End', 'Glare_Begin', 'Glare_End', 'Satisfaction_Begin', 'Satisfaction_End', 'Alertness_Begin', 'Alertness_End']
+TLX_SUBSCALES = ['MD', 'PD', 'TD', 'PE', 'EF', 'FR']
+CONDITION_PREFIXES = (('baseline', 1), ('self', 2), ('preference', 3), ('biodynamic', 4))
+WORD = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 
 _BLOCK_NAME = re.compile(r'^P(\d+)[ _]day[ _](\d+)_S(\d+)_(C\d+_.+?)_Block([A-Za-z])_V(\d+)_(\d{4})-(\d{2})-(\d{2})_TASK_TIMESTAMPS\.csv$',
                          re.IGNORECASE)
@@ -149,26 +157,142 @@ def read_gaze_window(gaze_xlsx, win_start, win_end):
         raise ValueError("No gaze samples inside the task window")
     return table
  
-def read_nback_window(summary_xlsx, win_start, win_end):
-    table = pd.read_excel(summary_xlsx, sheet_name = 'NBACK_raw', usecols = NBACK_COLUMNS)
-    when = pd.to_datetime(table['UK Time'])
-    table = table[(when >= win_start) & (when < win_end)].reset_index(drop = True)
-    if table['Reaction Time (Correct Targets)'].notna().sum() == 0:
-        raise ValueError("No correct. target reaction times inside the task window")
+def read_task_windows(timestamps_csv, tasks = ALL_TASKS):
+    windows = {}
+    for task in tasks:
+        try:
+            windows[task] = read_task_window(timestamps_csv, task)
+        except ValueError:
+            print(f"  {os.path.basename(timestamps_csv)} has no recorded {task} task, skipping it")
+    if not windows:
+        raise ValueError(f"{os.path.basename(timestamps_csv)} has none of the tasks {list(tasks)}")
+    return windows
+
+def read_labels(summary_xlsx, windows):
+    pieces = []
+    for task in LABEL_TASKS:
+        if task not in windows or task not in TASK_SHEETS:
+            continue
+        sheet, column, remove_offset = TASK_SHEETS[task]
+        start, end = windows[task]
+        table = pd.read_excel(summary_xlsx, sheet_name = sheet, usecols = ['UK Time', column, 'task_time'])
+        when = pd.to_datetime(table['UK Time'])
+        table = table[(when >= start) & (when < end)]
+        reaction = table[column]
+        if remove_offset:
+            reaction = reaction - table['task_time'] * 1000
+        frame = pd.DataFrame({'UK Time': table['UK Time'], 'task': task, 'Reaction Time (Correct Targets)': reaction,
+                              'task_start': str(start), 'task_end': str(end)})
+        pieces.append(frame[frame['Reaction Time (Correct Targets)'].notna()])
+    labels = pd.concat(pieces, ignore_index = True) if pieces else pd.DataFrame()
+    if labels.empty:
+        raise ValueError("No correct reaction times inside the task windows")
+    return labels
+
+def build_task_table(windows, groups = QUESTIONNAIRE_TASK_GROUPS):
+    rows = []
+    for task, (start, end) in windows.items():
+        group = next((index for index, members in enumerate(groups, start = 1) if task in members), None)
+        rows.append({'task': task, 'start_uk': str(start), 'end_uk': str(end), 'start_unix': local_to_unix(start),
+                     'end_unix': local_to_unix(end), 'questionnaire_group': group})
+    return pd.DataFrame(rows)
+
+def condition_number(day, condition_text):
+    text = condition_text.lower()
+    if 'standard' in text:
+        return 1
+    if 'vtl' in text or 'biodynamic' in text:
+        return 4
+    if 'personalised' in text:
+        return 2 if day == 1 else 3
+    return None
+
+def clean_number(value):
+    if value is None or pd.isna(value):
+        return None
+    return float(value)
+
+def parse_lighting(text):
+    lux = re.search(r'(\d+(?:\.\d+)?)\s*lux', text, re.IGNORECASE)
+    cct = re.search(r'(\d{4})\s*K\b', text, re.IGNORECASE)
+    variable = 'vtl' in text.lower()
+    return {'text': text, 'lux': float(lux.group(1)) if lux else None, 'cct': float(cct.group(1)) if cct else None,
+            'variable': variable, 'check': (not variable) and (lux is None or cct is None or len(re.findall('lux', text, re.IGNORECASE)) > 1)}
+
+def read_lighting_table(docx_path):
+    with zipfile.ZipFile(docx_path) as archive:
+        root = ET.fromstring(archive.read('word/document.xml'))
+    table = {}
+    participant = None
+    for row in root.iter(WORD + 'tr'):
+        cells = [''.join(node.text or '' for node in cell.iter(WORD + 't')).strip() for cell in row.findall(WORD + 'tc')]
+        if len(cells) < 4:
+            continue
+        match = re.match(r'\s*(\d+)', cells[0])
+        if match:
+            participant = int(match.group(1))
+        condition = re.match(r'\s*(\d)\s*$', cells[2])
+        if participant is None or not condition:
+            continue
+        table[(participant, int(condition.group(1)))] = parse_lighting(cells[3]) if cells[3] not in ('', '-') else None
     return table
- 
-def build_session(day_dir, info, out_root, task = LABEL_TASK, pad_seconds = 10, edf_clock = 'local', overwrite = False, opener = None):
+
+def read_ratings(ratings_csv):
+    table = pd.read_csv(ratings_csv, encoding = 'cp1252', header = 1)
+    table = table[table['Participant_ID'].astype(str).str.match(r'^P\d+')].copy()
+    table['participant'] = table['Participant_ID'].str.extract(r'(\d+)')[0].astype(int)
+    lowered = table['Condition'].astype(str).str.lower()
+    table['condition_number'] = [next((number for prefix, number in CONDITION_PREFIXES if text.startswith(prefix)), None) for text in lowered]
+    table = table.dropna(subset = ['condition_number'])
+    table['condition_number'] = table['condition_number'].astype(int)
+    return table.drop_duplicates(subset = ['participant', 'condition_number']).set_index(['participant', 'condition_number'])
+
+def build_metadata(info, ratings, lighting, groups = QUESTIONNAIRE_TASK_GROUPS, tlx_columns = TLX_COLUMNS_BY_GROUP):
+    number = condition_number(info['day'], info['condition'])
+    key = (info['participant'], number)
+    metadata = {'participant': info['participant'], 'day': info['day'], 'condition_number': number, 'condition': None,
+                'lighting': None, 'block': None, 'groups': []}
+    if lighting is not None and key in lighting:
+        metadata['lighting'] = lighting[key]
+    if ratings is not None and key in ratings.index:
+        row = ratings.loc[key]
+        metadata['condition'] = str(row['Condition'])
+        metadata['block'] = {column: clean_number(pd.to_numeric(row[column], errors = 'coerce')) for column in BLOCK_RATING_COLUMNS if column in row.index}
+        for index, (members, columns) in enumerate(zip(groups, tlx_columns), start = 1):
+            tlx = {}
+            for scale in TLX_SUBSCALES + ['Raw']:
+                names = [f'RawTLX_T{t}' if scale == 'Raw' else f'TLX_{scale}_T{t}' for t in columns]
+                tlx[scale] = clean_number(pd.to_numeric(row.reindex(names), errors = 'coerce').mean())
+            metadata['groups'].append({'group': index, 'tasks': list(members), 'tlx_columns': list(columns), 'tlx': tlx})
+    return metadata
+
+def load_reference_tables(ratings_csv, lighting_doc):
+    ratings = None
+    lighting = None
+    if ratings_csv and os.path.exists(ratings_csv):
+        ratings = read_ratings(ratings_csv)
+    else:
+        print(f"Ratings file not found at {ratings_csv}, ratings.json will have no questionnaire values")
+    if lighting_doc and os.path.exists(lighting_doc):
+        lighting = read_lighting_table(lighting_doc)
+    else:
+        print(f"Lighting document not found at {lighting_doc}, ratings.json will have no lux or colour temperature")
+    return ratings, lighting
+
+def build_session(day_dir, info, out_root, tasks = ALL_TASKS, pad_seconds = 10, edf_clock = 'local', overwrite = False, opener = None, ratings = None, lighting = None):
     name = f"user_{info['participant']}_{info['date']}_{info['month']}_{info['year']}_test_{info['session']}"
     out_dir = os.path.join(out_root, name)
-    if os.path.exists(os.path.join(out_dir, 'eeg.csv')) and not overwrite:
+    if os.path.exists(os.path.join(out_dir, 'labels.csv')) and not overwrite:
         print(f" {name}: already prepared (use --overwrite to rebuild)")
         return name
  
     prefix = os.path.join(day_dir, info['prefix'])
-    window_start, window_end = read_task_window(prefix + '_TASK_TIMESTAMPS.csv', task)
-    t0 = local_to_unix(window_start) - pad_seconds
-    t1 = local_to_unix(window_end)
-    pad_start = window_start - pd.Timedelta(seconds = pad_seconds)
+    windows = read_task_windows(prefix + '_TASK_TIMESTAMPS.csv', tasks)
+    first_start = min(start for start, _ in windows.values())
+    last_end = max(end for _, end in windows.values())
+    t0 = local_to_unix(first_start) - pad_seconds
+    t1 = local_to_unix(last_end)
+    pad_start = first_start - pd.Timedelta(seconds = pad_seconds)
  
     signals = next((os.path.join(day_dir, d) for d in os.listdir(day_dir) if d.lower() == 'signals' and os.path.isdir(os.path.join(day_dir, d))), None)
     if signals is None:
@@ -181,34 +305,42 @@ def build_session(day_dir, info, out_root, task = LABEL_TASK, pad_seconds = 10, 
  
     eeg, channel_names = read_edf_window(edfs, t0, t1, edf_clock = edf_clock, opener = opener)
     ecg = read_ecg_window(ecgs, t0, t1)
-    gaze = read_gaze_window(prefix + '_GAZE_TRACKING.xlsx', pad_start, window_end)
-    nback = read_nback_window(prefix + '_SUMMARY.xlsx', window_start, window_end)
+    gaze = read_gaze_window(prefix + '_GAZE_TRACKING.xlsx', pad_start, last_end)
+    labels = read_labels(prefix + '_SUMMARY.xlsx', windows)
+    task_table = build_task_table(windows)
+    metadata = build_metadata(info, ratings, lighting)
  
     os.makedirs(out_dir, exist_ok = True)
     eeg.to_csv(os.path.join(out_dir, 'eeg.csv'), index = False, float_format = '%.4f')
     ecg.to_csv(os.path.join(out_dir, 'ecg.csv'), index = False, float_format = '%.5f')
     gaze.to_csv(os.path.join(out_dir, 'gaze.csv'), index = False)
-    nback.to_csv(os.path.join(out_dir, 'nback.csv'), index = False)
+    labels.to_csv(os.path.join(out_dir, 'labels.csv'), index = False)
+    task_table.to_csv(os.path.join(out_dir, 'tasks.csv'), index = False)
     
+    with open(os.path.join(out_dir, 'ratings.json'), 'w') as f:
+        json.dump(metadata, f, indent = 2)
+
     with open(os.path.join(out_dir, 'session_info.json'), 'w') as f:
         json.dump(dict(participant = info['participant'], day = info['day'],
                        session = info['session'],
                        condition = info['condition'],
                        block = info['block'],
-                       task = task,
-                       window_start_uk = str(window_start), window_end_uk = str(window_end),
+                       tasks = list(windows),
+                       window_start_uk = str(first_start), window_end_uk = str(last_end),
                        pad_seconds = pad_seconds, eeg_fs = EEG_FS, eeg_channels = channel_names,
-                       eeg_rows = len(eeg), ecg_rows = len(ecg), gaze_rows = len(gaze), nback_rows = len(nback)),
+                       eeg_rows = len(eeg), ecg_rows = len(ecg), gaze_rows = len(gaze),
+                       label_rows = {task: int((labels['task'] == task).sum()) for task in windows if task in set(labels['task'])}),
                        f, indent = 2)
  
-    hits = int(nback['Reaction Time (Correct Targets)'].notna().sum())
+    counts = ', '.join(f"{task} {int((labels['task'] == task).sum())}" for task in LABEL_TASKS if task in set(labels['task']))
     print(f"  {name}: {info['condition']} block {info['block']} | EEG {len(eeg)} rows, ECG {len(ecg)}, "
-          f"gaze {len(gaze)}, {hits} labelled hits")
+          f"gaze {len(gaze)}, labelled events: {counts}")
  
     return name
  
-def prepare_all(raw_root = RAW_DATA_ROOT, out_root = HOME_DATA_ROOT, only_participant = None, **kwargs):
+def prepare_all(raw_root = RAW_DATA_ROOT, out_root = HOME_DATA_ROOT, only_participant = None, ratings_csv = RATINGS_CSV, lighting_doc = LIGHTING_DOC, **kwargs):
     made, failed = [], []
+    ratings, lighting = load_reference_tables(ratings_csv, lighting_doc)
     for participant_dir in sorted(os.listdir(raw_root)):
         match = re.match(r'^participant\s*(\d+)', participant_dir, re.IGNORECASE)
         full = os.path.join(raw_root, participant_dir)
@@ -230,7 +362,7 @@ def prepare_all(raw_root = RAW_DATA_ROOT, out_root = HOME_DATA_ROOT, only_partic
                     print(f"  WARN {filename}: file says participant {info['participant']} but the folder is {number}; skipping")
                     continue
                 try:
-                    made.append(build_session(day_path, info, out_root, **kwargs))
+                    made.append(build_session(day_path, info, out_root, ratings = ratings, lighting = lighting, **kwargs))
                 except Exception as err:
                     failed.append((filename, str(err)))
                     print(f"  FAILED {filename}: {err}")
@@ -242,11 +374,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description = 'Convert raw participant folders into standard session folders, one per task block')
     parser.add_argument('raw_root', nargs = '?', default = RAW_DATA_ROOT)
     parser.add_argument('--out', default = HOME_DATA_ROOT)
-    parser.add_argument('--task', default = LABEL_TASK, help = "task used for labels, e.g. 'N-back'")
-    parser.add_argument('--pad', type = float, default = 10.0, help = 'seconds kept before the task starts (filter context)')
+    parser.add_argument('--tasks', nargs = '*', default = list(ALL_TASKS), help = "tasks to cut out of each block, e.g. PVT N-back Stroop Reading")
+    parser.add_argument('--pad', type = float, default = 10.0, help = 'seconds kept before the first task starts (filter context)')
     parser.add_argument('--edf-clock', choices = ['local', 'utc'], default = 'local', help = 'how to read the EDF header time; local (UK wall clock) matches the data checked so far')
+    parser.add_argument('--ratings', default = RATINGS_CSV)
+    parser.add_argument('--lighting', default = LIGHTING_DOC)
     parser.add_argument('--participant', type = int, default = None)
     parser.add_argument('--overwrite', action = 'store_true')
     args = parser.parse_args()
-    prepare_all(args.raw_root, args.out, only_participant = args.participant, task = args.task,
-                pad_seconds = args.pad, edf_clock = args.edf_clock, overwrite = args.overwrite)
+    prepare_all(args.raw_root, args.out, only_participant = args.participant, ratings_csv = args.ratings, lighting_doc = args.lighting,
+                tasks = tuple(args.tasks), pad_seconds = args.pad, edf_clock = args.edf_clock, overwrite = args.overwrite)

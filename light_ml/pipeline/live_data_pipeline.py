@@ -84,6 +84,7 @@ class LiveFeaturePipeline:
         self.gaze_buffer = SampleBuffer(max_age_seconds = window_size * 3)
 
         self.labeler = RunningMedianLabeler()
+        self._task_labelers = {}
         self._pending_label = None
         self._running = False
         self._thread = None
@@ -98,8 +99,9 @@ class LiveFeaturePipeline:
     def push_gaze_sample(self, timestamp, gaze_x, gaze_y, pupil_left, pupil_right):
         self.gaze_buffer.push(timestamp, (gaze_x, gaze_y, pupil_left, pupil_right))
 
-    def push_nback_event(self, timestamp, reaction_time_ms):
-        label = self.labeler.label(reaction_time_ms)
+    def push_nback_event(self, timestamp, reaction_time_ms, task = None):
+        labeler = self.labeler if task is None else self._task_labelers.setdefault(task, RunningMedianLabeler())
+        label = labeler.label(reaction_time_ms)
         if label is not None:
             self._pending_label = label
 
@@ -258,9 +260,10 @@ def replay_session(session_path, learner, window_size = 1):
     ecg_values = ecg_df['ekg_mv'].values
     gaze_t = (gaze_df['datetime'] - t0_datetime).dt.total_seconds().values
     gaze_values = gaze_df[['gaze_x_norm', 'gaze_y_norm', 'left_pupil_mm', 'right_pupil_mm']].values
-    nback = nback_df.dropna(subset = ['Reaction Time (Correct Targets)'])
+    nback = nback_df.dropna(subset = ['Reaction Time (Correct Targets)']).sort_values('datetime')
     nback_t = (nback['datetime'] - t0_datetime).dt.total_seconds().values
     nback_values = nback['Reaction Time (Correct Targets)'].values
+    nback_tasks = nback['task'].values
  
     i_eeg = i_ecg = i_gaze = i_nback = 0
     for tick in np.arange(window_size, eeg_t[-1], window_size):
@@ -274,7 +277,7 @@ def replay_session(session_path, learner, window_size = 1):
             pipeline.push_gaze_sample(gaze_t[i_gaze], *gaze_values[i_gaze])
             i_gaze += 1
         while i_nback < len(nback_t) and nback_t[i_nback] < tick:
-            pipeline.push_nback_event(nback_t[i_nback], nback_values[i_nback])
+            pipeline.push_nback_event(nback_t[i_nback], nback_values[i_nback], nback_tasks[i_nback])
             i_nback += 1
 
         result = pipeline._process_tick(tick, wall_time = t0_datetime.to_pydatetime(warn = False) + timedelta(seconds = float(tick)))
@@ -336,4 +339,3 @@ if __name__ == "__main__":
     print("\nSummary:")
     for name, n_ticks, changes, median_ms in summaries:
         print(f"{name}: {n_ticks} decisions, {changes} lighting changes, median decision time {median_ms:.2f} ms")
-

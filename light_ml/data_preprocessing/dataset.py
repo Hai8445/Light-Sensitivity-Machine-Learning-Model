@@ -2,9 +2,10 @@
 import pandas as pd
 from sklearn.model_selection import train_test_split, GroupShuffleSplit
 from light_ml.data_preprocessing.signal_processing import interpolate_missing_values, butterworth_bandpass, z_score_normalisation, process_eeg_channels, compute_band_powers, user_specific_zscore_normalisation
-from light_ml.config import NUM_EEG_CHANNELS, EEG_FS, validate_session_name, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id
+from light_ml.config import NUM_EEG_CHANNELS, EEG_FS, LABEL_MAX_GAP_SECONDS, validate_session_name, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id
 
 import glob
+import json
 import os
 import joblib
 import scipy.io as sci
@@ -143,7 +144,7 @@ def format_open_source_data(data_path):
  
     return x_train, x_test, y_train, y_test
 
-SESSION_FILES = {'eeg': 'eeg.csv', 'ecg': 'ecg.csv', 'gaze': 'gaze.csv', 'nback': 'nback.csv'}
+SESSION_FILES = {'eeg': 'eeg.csv', 'ecg': 'ecg.csv', 'gaze': 'gaze.csv', 'labels': 'labels.csv'}
 
 def load_home_tested_data(folder_path, num_eeg_channels = NUM_EEG_CHANNELS, timestamp_col_index = None):
     paths = {key: os.path.join(folder_path, name) for key, name in SESSION_FILES.items()}
@@ -176,16 +177,42 @@ def load_home_tested_data(folder_path, num_eeg_channels = NUM_EEG_CHANNELS, time
     gaze_df = gaze_df[['datetime'] + gaze_features].dropna()
  
     # Load Labels
-    nback_df = pd.read_csv(paths['nback'])
-    nback_df['datetime'] = pd.to_datetime(nback_df['UK Time'])
+    labels_df = pd.read_csv(paths['labels'])
+    labels_df['datetime'] = pd.to_datetime(labels_df['UK Time'], format = 'ISO8601')
+    labels_df['task_start'] = pd.to_datetime(labels_df['task_start'], format = 'ISO8601')
+    labels_df['task_end'] = pd.to_datetime(labels_df['task_end'], format = 'ISO8601')
 
-    nback_df['Reaction Time (Correct Targets)'] = nback_df['Reaction Time (Correct Targets)'] - nback_df['task_time'] * 1000
     # Extract labels we want to predict
-    labels = nback_df[['datetime', 'Target vs Non-target Trial', 'Reaction Time (Correct Targets)']]
+    labels = labels_df[['datetime', 'task', 'task_start', 'task_end', 'Reaction Time (Correct Targets)']]
  
     return eeg_df, ecg_df, gaze_df, labels
 
-def create_home_only_dataset(home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS):
+def load_session_ratings(folder_path):
+    path = os.path.join(folder_path, 'ratings.json')
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+def resample_task_labels(labels_df, window_size = '1s', max_gap_seconds = LABEL_MAX_GAP_SECONDS):
+    pieces = []
+    limit = int(max_gap_seconds / pd.Timedelta(window_size).total_seconds())
+    for task, rows in labels_df.groupby('task', sort = False):
+        start = rows['task_start'].iloc[0].floor(window_size)
+        seconds = pd.date_range(start, rows['task_end'].iloc[0], freq = window_size, inclusive = 'left')
+        reaction = rows.set_index('datetime').sort_index()['Reaction Time (Correct Targets)'].resample(window_size).mean()
+        piece = pd.DataFrame({'Reaction Time (Correct Targets)': reaction.reindex(seconds).ffill(limit = limit), 'task': task}, index = seconds)
+        pieces.append(piece)
+
+    return pd.concat(pieces).sort_index()
+
+def slow_labels(combined_df):
+    reaction = combined_df['Reaction Time (Correct Targets)']
+    median_by_task = reaction.groupby(combined_df['task']).transform('median')
+
+    return (reaction > median_by_task).astype(int)
+
+def create_home_only_dataset(home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS, return_tasks = False):
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path, num_eeg_channels = num_eeg_channels)
     combined_df = combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, num_eeg_channels = num_eeg_channels)
     print(f"combined_df shape: {combined_df.shape}")
@@ -197,17 +224,19 @@ def create_home_only_dataset(home_tested_path, num_eeg_channels = NUM_EEG_CHANNE
     x_home = home_feature_df.values
 
     y_raw = combined_df['Reaction Time (Correct Targets)']
-    median_reaction_time = y_raw.median()
-    y_home = (y_raw > median_reaction_time).astype(int).values
+    y_home = slow_labels(combined_df).values
     home_ids = np.array(['Home_User'] * len(y_home))
 
     # Keep a block on one side of the group split
-    event_ids = (y_raw != y_raw.shift()).cumsum().values
+    event_ids = ((y_raw != y_raw.shift()) | (combined_df['task'] != combined_df['task'].shift())).cumsum().values
 
 
     x_home = user_specific_zscore_normalisation(x_home, home_ids)
     print(f"home_features count: {len(home_feature_rows)}") 
     print(f"x_home shape: {x_home.shape}") 
+
+    if return_tasks:
+        return x_home, y_home, home_ids, event_ids, combined_df['task'].values
 
     return x_home, y_home, home_ids, event_ids
 
@@ -254,8 +283,6 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     # Set the datetime column
     eeg_df = eeg_df.set_index('datetime').sort_index()
     gaze_df = gaze_df.set_index('datetime').sort_index()
-    nback_df = nback_df.set_index('datetime').sort_index()
-
     ecg_df = ecg_df.copy()
 
     if 'unix_time' in ecg_df.columns:
@@ -274,14 +301,13 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     # Resample to 1 second time averages - compresses 250Hz data and 60Hz data into 1Hz
     gaze_resampled = gaze_df.resample(window_size).mean()
     ecg_resampled = ecg_df[['ekg_mv']].resample(window_size).mean()
-    nback_resampled = nback_df[['Reaction Time (Correct Targets)']].resample(window_size).mean()
+    nback_resampled = resample_task_labels(nback_df, window_size)
 
     # Combine the data features
     combined_df = pd.concat([eeg_resampled, ecg_resampled, gaze_resampled, nback_resampled], axis=1)
     # Fill in missing N-back data
     # Drop rows with missing EEG or Gaze data
 
-    combined_df['Reaction Time (Correct Targets)'] = combined_df['Reaction Time (Correct Targets)'].ffill()
     combined_df = combined_df.dropna(subset = ['EEG_Channel_0_filtered_alpha', 'gaze_x_norm', 'Reaction Time (Correct Targets)'])
 
     return combined_df
@@ -411,7 +437,7 @@ def create_clare_dataset(clare_path, num_eeg_channels = NUM_EEG_CHANNELS):
 
 def create_main_dataset(clare_path, home_tested_path, num_eeg_channels = NUM_EEG_CHANNELS):
     # Retrieve clare data
-    x_clare, y_clare, clare_ids = create_clare_dataset(clare_path, num_eeg_channels = NUM_EEG_CHANNELS)
+    x_clare, y_clare, clare_ids = create_clare_dataset(clare_path, num_eeg_channels = num_eeg_channels)
 
     # Retrieve and format home tested data
     eeg_df, ecg_df, gaze_df, nback_df = load_home_tested_data(home_tested_path, num_eeg_channels = num_eeg_channels)
@@ -423,9 +449,7 @@ def create_main_dataset(clare_path, home_tested_path, num_eeg_channels = NUM_EEG
 
     # Convert Reaction time to binary (1 = slow, 0 = fast)
     # Home tested data labels
-    y_home_tested_data_raw = combined_home_tested_data['Reaction Time (Correct Targets)']
-    median_reaction_time = y_home_tested_data_raw.median()
-    y_home_tested_data = (y_home_tested_data_raw > median_reaction_time).astype(int).values
+    y_home_tested_data = slow_labels(combined_home_tested_data).values
 
     home_subject_ids = np.array(['Home_User'] * len(y_home_tested_data))
 
@@ -479,14 +503,14 @@ def load_all_home_sessions(home_root, num_eeg_channels = NUM_EEG_CHANNELS, exclu
             print(f"Warning {issue}")
 
         try:
-            x, y, _, _ = create_home_only_dataset(str(session_directory), num_eeg_channels = num_eeg_channels)
+            x, y, _, _, tasks = create_home_only_dataset(str(session_directory), num_eeg_channels = num_eeg_channels, return_tasks = True)
         except Exception as err:  # If incomplete dataset
             print(f"Skipping session {session_directory.name}: {err}")
             continue
  
         xs.append(x)
         ys.append(y)
-        ids.append(np.array([session_directory.name] * len(y)))
+        ids.append(np.array([f"{session_directory.name}|{task}" for task in tasks]))
  
     print(f"Loaded {len(xs)} sessions")
  

@@ -9,6 +9,14 @@ HOME_DATA_ROOT = 'data/home_tested_data'
 RAW_DATA_ROOT = 'raw_data'
 
 LABEL_TASK = 'N-back'
+LABEL_TASKS = ('PVT', 'N-back', 'Stroop')
+ALL_TASKS = ('PVT', 'N-back', 'Stroop', 'Reading')
+LABEL_MAX_GAP_SECONDS = 30
+
+QUESTIONNAIRE_TASK_GROUPS = (('PVT', 'N-back'), ('Stroop', 'Reading'))
+TLX_COLUMNS_BY_GROUP = ((1, 2), (3, 4))
+RATINGS_CSV = 'raw_data/Lighting_Study_Subjective_Ratings_Data.csv'
+LIGHTING_DOC = 'raw_data/Participant_session_lighting_condition_and_description.docx'
 
 GROUP_BY = 'session'
 EXCLUDE_SESSIONS = ()
