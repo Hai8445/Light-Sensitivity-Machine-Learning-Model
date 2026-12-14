@@ -12,29 +12,48 @@ open or assumed — those are called out explicitly (see §11).
 
 The models and live pipeline live in the `light_ml` package. The task battery
 (`DyLiOpt new code.py`, which replaced `main.py`) sits at the project root and
-talks to the package only through LSL and the saved files (§12). Run everything
+talks to the package only through LSL and the saved files (§12). Raw recordings
+live in `raw_data/` and are converted into clean per-block sessions by
+`prepare_sessions.py` (§6). Run everything
 in `light_ml` **from the project root** with `python -m ...` (never from inside a subfolder): the imports look
 like `from light_ml.config import NUM_EEG_CHANNELS`, and paths such as `data/`
 and `models/` are relative to the root.
 
 ```
 Light-Sensitivity-Machine-Learning-Model/
-├── data/                        recordings (not tracked by git)
-│   ├── home_tested_data/        one subfolder per session (§6)
-│   └── open_source_data/        CLARE_dataset/
-├── models/                      trained .pkl / .pt files (not tracked by git)
-├── DyLiOpt new code.py          task battery: Tobii, N-back etc., LSL markers/gaze/N-back streams
-├── enocean_lighting.py          luminaire control over the EnOcean stick (imported by DyLiOpt)
-├── DevGuide.md                  this file
+├── raw_data/                         everything downloaded from OneDrive (not tracked by git)
+│   ├── Lighting_Study_Subjective_Ratings_Data.csv                    questionnaire scores        (optional, used)
+│   ├── Participant_session_lighting_condition_and_description.docx   lux and CCT per condition   (optional, used)
+│   └── Participant 3- William/       only the number after "Participant" is used; the name is ignored
+│       ├── Day 1/
+│       └── Day 2/
+│           ├── Signals/
+│           │   ├── 2_P_..._Segment_0.edf          EEG, 30 channels + M1/M2     (used)
+│           │   ├── ekg-....csv                    ECG                          (used)
+│           │   └── openvibe-..., pulse-..., *-markers.csv, test-....csv        (not used)
+│           ├── P3_day_2_S1_C2_Personalised_BlockA_V1_2026-10-20_TASK_TIMESTAMPS.csv   (used)
+│           ├── P3_day_2_S1_C2_Personalised_BlockA_V1_2026-10-20_GAZE_TRACKING.xlsx    (used)
+│           ├── P3_day_2_S1_C2_Personalised_BlockA_V1_2026-10-20_SUMMARY.xlsx          (used)
+│           ├── P3_day_2_S1_C2_Personalised_BlockA_V1_2026-10-20.log                   (not used)
+│           └── the same four files again for block B (S2_C3_...)
+├── data/                             generated and downloaded data (not tracked by git)
+│   ├── home_tested_data/             one folder per task block, written by prepare_sessions.py
+│   │   ├── user_3_20_10_2026_test_1/     eeg.csv, ecg.csv, gaze.csv, labels.csv, tasks.csv, ratings.json, session_info.json
+│   │   └── user_3_20_10_2026_test_2/
+│   └── open_source_data/             CLARE_dataset/, sam_40_dataset/
+├── models/                           trained .pkl / .pt files (not tracked by git)
+├── DyLiOpt new code.py               task battery
+├── enocean_lighting.py               luminaire control (imported by the task battery)
+├── DevGuide.md
 ├── README.md
 ├── requirements.txt
 ├── check_imports.py
-├── .gitignore
 └── light_ml/
     ├── config.py
     ├── data_preprocessing/
     │   ├── signal_processing.py
-    │   └── dataset.py
+    │   ├── dataset.py
+    │   └── prepare_sessions.py
     ├── modelling/
     │   ├── mlp.py
     │   └── lstm.py
@@ -54,7 +73,8 @@ The rest of this guide refers to files by their short name (`config.py`,
 | `config.py` | `config.py` | **Project parameters you are most likely to change** (EEG channel count, data folder, which sessions to use) and the session folder-naming helpers. Run `python -m light_ml.config` to check your session folder names. |
 | `lighting_control.py` | `control/` | The lighting side: the spec's lighting values (lux/CCT limits and rule values), state detection (`Classifier`, also available as `StateClassifier`), the spec rules (`LightingRules`), the set-point holder (`LightingMapper`) and manual override handling (`OverrideHandler`). The parameter block at the top is where the lighting values are edited. |
 | `signal_processing.py` | `data_preprocessing/` | Low-level signal processing: filters (bandpass/lowpass/highpass/notch), Welch's-method band power, z-score normalization. No knowledge of "subjects" or "features" — just signal math. |
-| `dataset.py` | `data_preprocessing/` | Turning raw CSV/`.mat` exports into feature matrices: loading CLARE and home-tested data, the feature-extractor system, and the dataset-builder functions (`create_main_dataset`, `create_home_only_dataset`, `create_clare_dataset`). |
+| `dataset.py` | `data_preprocessing/` | Turning data into feature matrices: loading CLARE and the prepared home sessions (`eeg.csv`, `ecg.csv`, `gaze.csv`, `labels.csv`), the feature-extractor system, and the dataset-builder functions (`create_main_dataset`, `create_home_only_dataset`, `create_clare_dataset`). |
+| `prepare_sessions.py` | `data_preprocessing/` | Converts the raw participant folders in `raw_data/` (EDF EEG, ECG csv, gaze and summary xlsx, task timestamps) into one clean session folder per task block under `data/home_tested_data/` (§6). Run it before training. |
 | `mlp.py` | `modelling/` | Training and fine-tuning the classical (scikit-learn `MLPClassifier`) model. Entry points: `open_source_data_ml_model` (train the base model on CLARE + home data), `transfer_learning_home_data` (fine-tune the base model on one home session). |
 | `lstm.py` | `modelling/` | The LSTM that sits on top of the MLP for continuous/streaming use — takes a window of recent per-second predictions and models how load changes over time. Also has the batch trainer (`train_home_lstm`) for training it across many home sessions at once. |
 | `live_data_pipeline.py` | `pipeline/` | Wires live (or replayed) sensor data into `ContinuousLearning`, one tick at a time, then turns the smoothed output into a lighting state and set-point using `lighting_control.py`. Its `__main__` replays recorded sessions. |
@@ -64,6 +84,7 @@ The rest of this guide refers to files by their short name (`config.py`,
 ### Running
 
 ```
+python -m light_ml.data_preprocessing.prepare_sessions   # raw_data/ -> data/home_tested_data/ (run first, §6)
 python -m light_ml.modelling.mlp                  # train the base model
 python -m light_ml.modelling.lstm                 # train the LSTM across all sessions
 python -m light_ml.pipeline.live_data_pipeline    # replay every non-excluded session
@@ -91,8 +112,17 @@ place listed; nothing else needs touching.
 
 | I want to change… | Edit this | In this file | Then |
 |---|---|---|---|
-| Number of EEG channels | `NUM_EEG_CHANNELS` | `config.py` | **Retrain everything** (§4). If the board is new, also add its timestamp column to `BRAINFLOW_TIMESTAMP_COLUMN` in `dataset.py`. |
-| Folder that holds the sessions | `HOME_DATA_ROOT` | `config.py` | Nothing. |
+| Number of EEG channels (after dropping `EEG_EXCLUDE_CHANNELS`) | `NUM_EEG_CHANNELS` | `config.py` | Re-run `prepare_sessions.py` and **retrain everything** (§4). |
+| EEG sampling rate of the prepared sessions | `EEG_FS` | `config.py` | Re-run `prepare_sessions.py` and retrain. The live path reads the same value. |
+| EEG channels dropped (the ear electrodes) | `EEG_EXCLUDE_CHANNELS` | `config.py` | Re-run `prepare_sessions.py` (it stops with the channel list if the count no longer matches `NUM_EEG_CHANNELS`). |
+| Folder holding the raw participant folders | `RAW_DATA_ROOT` | `config.py` | Nothing. |
+| Tasks cut out of each block | `ALL_TASKS` (or `--tasks`) | `config.py` | Re-run `prepare_sessions.py --overwrite` and retrain. |
+| Tasks that give second-level labels | `LABEL_TASKS` | `config.py` | Re-run `prepare_sessions.py --overwrite` and retrain. |
+| How long a reaction time is carried forward | `LABEL_MAX_GAP_SECONDS` | `config.py` | Retrain. |
+| Which tasks each questionnaire covers, and its TLX columns | `QUESTIONNAIRE_TASK_GROUPS`, `TLX_COLUMNS_BY_GROUP` | `config.py` | Re-run `prepare_sessions.py --overwrite`. Models are not affected. |
+| Where the ratings CSV and the lighting docx are | `RATINGS_CSV`, `LIGHTING_DOC` (or `--ratings`, `--lighting`) | `config.py` | Re-run `prepare_sessions.py --overwrite` to refresh `ratings.json`. |
+| Seconds kept before the task starts (filter context) | `--pad` | `prepare_sessions.py` command line | Re-run with `--overwrite`. |
+| Folder that holds the prepared sessions | `HOME_DATA_ROOT` | `config.py` | Nothing. |
 | Which sessions the replay runs | `EXCLUDE_SESSIONS` (skipped), or pass one folder name: `python -m light_ml.pipeline.live_data_pipeline <session_name>` | `config.py` / command line | Nothing. `REPLAY_SESSION` is still defined in `config.py`, but `live_data_pipeline.py` no longer reads it. |
 | Sessions the LSTM trainer skips | `EXCLUDE_SESSIONS` | `config.py` | Retrain the LSTM. |
 | Home session used to train the base model | `BASE_MODEL_HOME_SESSION` | `config.py` | Retrain the base model. |
@@ -108,8 +138,8 @@ place listed; nothing else needs touching.
 | Online learning speed | `learning_rate`, `update_every`, `replay_size` | `ContinuousLearning(...)` in `lstm.py` | Nothing. |
 | Where occupancy comes from | `occupancy_fn` | `LiveFeaturePipeline(...)` in `live_data_pipeline.py` | Nothing. Defaults to "always occupied". |
 | EEG frequency bands | `EEG_BANDS` | `dataset.py` | **Retrain everything** (§5). |
-| EEG board for live runs | `BOARD_ID`, `BOARD_PARAMS` | `live_source.py` (top) | Nothing. Use the board that recorded the training data (§12). |
-| How live EEG rows are read | `EEG_ROWS_MODE` (`'loader'` follows the training loader, anything else uses the board's own EEG rows) | `live_source.py` (top) | Nothing. See §12 before changing it. |
+| EEG board for live runs | `BOARD_ID`, `BOARD_PARAMS` | `live_source.py` (top) | Nothing. The training EEG is from a 30-channel EDF amplifier, so a BrainFlow board will not match it (§12). |
+| How live EEG rows are read | `EEG_ROWS_MODE` (`'loader'` or anything else for the board's own rows) | `live_source.py` (top) | Nothing. Only meaningful for a BrainFlow board (§12). |
 | LSL stream names, ECG stream and channel | `GAZE_STREAM_NAME`, `NBACK_STREAM_NAME`, `ECG_STREAM_NAME`, `ECG_STREAM_TYPE`, `ECG_CHANNEL` | `live_source.py` (top) | Names must match what the task battery publishes. |
 | Models the live run loads | `MODEL_PATHS` | `live_source.py` (top) | Nothing. |
 | Live delay, status line, stale-stream limits | `LATENCY_SECONDS`, `STATUS_EVERY_SECONDS`, `STALE_AFTER_SECONDS`, `STALE_AFTER_OVERRIDES` | `live_source.py` (top) | Nothing. |
@@ -197,7 +227,7 @@ argument uses it as the default:
 
 ```python
 # config.py
-NUM_EEG_CHANNELS = 8      # change this one line
+NUM_EEG_CHANNELS = 30     # change this one line
 
 # which then flows through, in call order:
 home_eeg_channel_names(num_channels)          # -> ['Channel_0', ..., 'Channel_{n-1}']
@@ -217,16 +247,13 @@ override it for a single call.
 **Steps to switch headset:**
 
 1. Set `NUM_EEG_CHANNELS` in `config.py`.
-2. **Timestamp column.** BrainFlow's raw CSV layout (which column holds the
-   Unix timestamp) depends on the board, not just the channel count.
-   `load_home_tested_data` looks it up in `BRAINFLOW_TIMESTAMP_COLUMN` in
-   `dataset.py` (currently `{8: 22, 16: 30}`; verify the 16-channel value
-   against your own export). For any other channel count it raises an error
-   until you either add an entry to that dictionary or pass the real column
-   index explicitly:
-   ```python
-   load_home_tested_data(folder_path, num_eeg_channels = 32, timestamp_col_index = <verify this>)
-   ```
+2. **Channels in the recordings.** `prepare_sessions.py` reads the EDF, drops the
+   channels in `EEG_EXCLUDE_CHANNELS` (M1, M2) and requires exactly
+   `NUM_EEG_CHANNELS` to remain. If the count differs it stops and prints every
+   channel name in the file, so you can fix `EEG_EXCLUDE_CHANNELS` or
+   `NUM_EEG_CHANNELS`. Re-run it with `--overwrite` afterwards. (The old
+   `BRAINFLOW_TIMESTAMP_COLUMN` lookup is only used by the live BrainFlow path
+   now, not by training.)
 3. **Open-source channel mapping.** `create_main_eeg_dataset` in `dataset.py`
    has a list `target_channel_indices` of the open-source channels that match
    the home headset. It raises an error if its length differs from
@@ -308,55 +335,142 @@ re-running everything before it, as long as the earlier stage's files still
 exist. The default paths (`HOME_DATA_ROOT`, `BASE_MODEL_HOME_SESSION`,
 `EXCLUDE_SESSIONS`) come from `config.py`.
 
-## 6. Session folders, naming and adding more subjects
+## 6. Raw data, prepared sessions, naming and adding more subjects
 
 ### Folder structure
 
-All data sits under `data/`. Home-tested sessions go in `data/home_tested_data/`
-(`HOME_DATA_ROOT` in `config.py`), with **one subfolder per session**, each
-holding that session's four CSV files:
+```
+Light-Sensitivity-Machine-Learning-Model/
+├── raw_data/                         everything downloaded from OneDrive (not tracked by git)
+│   ├── Lighting_Study_Subjective_Ratings_Data.csv                    questionnaire scores        (optional, used)
+│   ├── Participant_session_lighting_condition_and_description.docx   lux and CCT per condition   (optional, used)
+│   └── Participant 3- William/       only the number after "Participant" is used; the name is ignored
+│       ├── Day 1/
+│       └── Day 2/
+│           ├── Signals/
+│           │   ├── 2_P_..._Segment_0.edf          EEG, 30 channels + M1/M2     (used)
+│           │   ├── ekg-....csv                    ECG                          (used)
+│           │   └── openvibe-..., pulse-..., *-markers.csv, test-....csv        (not used)
+│           ├── P3_day_2_S1_C2_Personalised_BlockA_V1_2026-10-20_TASK_TIMESTAMPS.csv   (used)
+│           ├── P3_day_2_S1_C2_Personalised_BlockA_V1_2026-10-20_GAZE_TRACKING.xlsx    (used)
+│           ├── P3_day_2_S1_C2_Personalised_BlockA_V1_2026-10-20_SUMMARY.xlsx          (used)
+│           ├── P3_day_2_S1_C2_Personalised_BlockA_V1_2026-10-20.log                   (not used)
+│           └── the same four files again for block B (S2_C3_...)
+├── data/                             generated and downloaded data (not tracked by git)
+│   ├── home_tested_data/             one folder per task block, written by prepare_sessions.py
+│   │   ├── user_3_20_10_2026_test_1/     eeg.csv, ecg.csv, gaze.csv, labels.csv, tasks.csv, ratings.json, session_info.json
+│   │   └── user_3_20_10_2026_test_2/
+│   └── open_source_data/             CLARE_dataset/, sam_40_dataset/
+├── models/                           trained .pkl / .pt files (not tracked by git)
+├── DyLiOpt new code.py               task battery
+├── enocean_lighting.py               luminaire control (imported by the task battery)
+├── DevGuide.md
+├── README.md
+├── requirements.txt
+├── check_imports.py
+└── light_ml/
+    ├── config.py
+    ├── data_preprocessing/
+    │   ├── signal_processing.py
+    │   ├── dataset.py
+    │   └── prepare_sessions.py
+    ├── modelling/
+    │   ├── mlp.py
+    │   └── lstm.py
+    ├── control/
+    │   ├── lighting_control.py
+    │   └── calibrate_thresholds.py
+    └── pipeline/
+        ├── live_data_pipeline.py
+        └── live_source.py
+```
+
+Data moves in two steps:
 
 ```
-data/
-├── home_tested_data/
-│   ├── user_1_23_07_2026_test_1/
-│   │   ├── BrainFlow-RAW_....csv
-│   │   ├── ekg_....csv
-│   │   ├── ..._GAZE_TRACKING_....csv
-│   │   └── ..._SUMMARY_NBACK_raw_....csv
-│   ├── user_1_24_07_2026_test_2/
-│   │   └── ...
-│   └── user_2_01_08_2026_test_1/
-│       └── ...
-└── open_source_data/
-    ├── CLARE_dataset/
+raw_data/  --python -m light_ml.data_preprocessing.prepare_sessions-->  data/home_tested_data/  --> training, replay, calibration
+(as downloaded)                                                        (one clean folder per task block)
 ```
+
+**The two reference files.** The questionnaire scores (`Lighting_Study_Subjective_Ratings_Data.csv`) and the lighting table (`Participant_session_lighting_condition_and_description.docx`) go **directly inside `raw_data/`**, next to the participant folders, not inside a participant folder. The converter looks for them at `RATINGS_CSV` and `LIGHTING_DOC` in `config.py`. If a file is not there under exactly that name, it takes the most recently changed file whose name starts the same way, so `Lighting_Study_Subjective_Ratings_Data_.csv` or `..._Data__1.csv` are found too (Word's temporary `~$` files are ignored). To keep them somewhere else, change those two settings or pass `--ratings <path>` and `--lighting <path>`.
+
+**They do not have to be complete or in step with `raw_data/`.** The two files and the participant folders can be filled in at different times:
+
+- A participant, condition or file that is missing from one side never stops the conversion. A session with no matching ratings or lighting row is still built. Its `ratings.json` just has empty values, with `ratings_found` or `lighting_found` set to `false`.
+- If either reference file is missing, unreadable (for example a damaged docx) or empty, the converter says so at the start and carries on without it.
+- At the end of every run the converter prints what is out of step: sessions that have no ratings or no lighting entry yet, and ratings or lighting entries for participants whose raw folders have not been prepared yet. (That second list is skipped when you use `--participant`.)
+- After you add the missing data, re-run with `--overwrite` to refresh `ratings.json`. Rebuilding is the only way to refresh it, because the converter skips sessions that already exist.
+
+**What `prepare_sessions.py` expects**
+
+- Folders directly under `raw_data/` called `Participant <n>-<anything>` (any capitalisation). Only `<n>` is used.
+- Inside each, one folder per day called `Day <d>`. Each day folder needs a `Signals` folder holding the `.edf` file and the `ekg-*.csv` file.
+- The block files sit directly in the day folder. Their names must follow `P<n>_day_<d>_S<s>_C<c>_<Condition>_Block<X>_V<v>_<YYYY-MM-DD>_...` (spaces instead of the underscores after `P<n>` and `day` are also accepted). Each block needs its `_TASK_TIMESTAMPS.csv`, `_GAZE_TRACKING.xlsx` and `_SUMMARY.xlsx`.
+- A block whose names don't follow the pattern is skipped silently. A block that matches but fails (missing file, wrong channel count, EDF not covering the tasks) prints `FAILED` with the reason and the run continues.
+
+**Participant names never leave `raw_data/`.** Sessions are named by number only, and the lighting docx is read only for participant and condition numbers and the lighting text. Names and comments in it are never read. Keep `raw_data/` out of git (it is in `.gitignore`).
+
+**What it produces.** For each block, `data/home_tested_data/user_<n>_<DD>_<MM>_<YYYY>_test_<S>/` holds:
+
+| File | Content |
+|---|---|
+| `eeg.csv`, `ecg.csv`, `gaze.csv` | the whole span from 10 s before the first task to the end of the last task (about 84 MB for the EEG) |
+| `labels.csv` | one row per labelled reaction time: task, time, value, and the task's start and end |
+| `tasks.csv` | each task's start and end, and its questionnaire group |
+| `ratings.json` | condition, lux and colour temperature, the block-level ratings, and the NASA-TLX scores per group |
+| `session_info.json` | channel names, condition, block letter, tasks and the time window |
+
+`S` is the block's session number from the file name (`S1` is block A, `S2` is block B). M1 and M2 are dropped and the EEG is resampled from 500 Hz to 250 Hz. Re-running skips sessions that already exist (add `--overwrite` to rebuild them), and `--participant <n>` limits a run to one person. `--tasks PVT N-back` limits which tasks are cut out.
+
+### Where each prepared file comes from
+
+| Prepared file | Built from | Notes |
+|---|---|---|
+| `eeg.csv` | the `.edf` in `Signals/`, read with MNE | The header time is read as UK wall-clock time (checked against the ECG's UTC start); use `--edf-clock utc` if a recording turns out to be in UTC. M1 and M2 dropped, resampled 500 Hz to 250 Hz, microvolts. Several `Segment_n.edf` files are supported. |
+| `ecg.csv` | `ekg-*.csv` in `Signals/` | 100 Hz. The timestamps in the file come in batches of about 10 samples, so times are rebuilt from the first timestamp and the sample rate (good to about 0.1 s). |
+| `gaze.csv` | `*_GAZE_TRACKING.xlsx` | 300 Hz, cropped to the span of the tasks. Reading the xlsx is the slow part of the conversion (a minute or two per block). |
+| `labels.csv` | `*_SUMMARY.xlsx`, sheets `PVT_raw`, `NBACK_raw`, `STROOP_raw` | Reaction times of PVT, N-back and Stroop, with the clock offset already removed where needed (see Labels below). |
+| `tasks.csv` | `*_TASK_TIMESTAMPS.csv` | The recorded runs only (no practice, no pauses), with each task's questionnaire group. |
+| `ratings.json` | the ratings CSV and the lighting docx | Matched by participant and condition number (see Questionnaires and lighting below). |
+
+Not used: `openvibe-*.csv` (the 2-channel ear device), `pulse-*.csv`, the `*-markers.csv` files (empty), `test-*.csv`, and the `.log` files.
+
+### Labels
+
+**How the labels are made.** All four tasks are cut out of each block, but only three give a reaction time for every trial: PVT, N-back and Stroop. Reading is kept (it is listed in `tasks.csv` and takes part in the questionnaire groups) but has no second-level label, so its seconds are not used for training.
+
+- A second is labelled "slow" when the most recent reaction time is slower than that task's own median in that block. Each task is compared with itself, so the very different reaction-time scales never mix.
+- A reaction time is carried forward for at most `LABEL_MAX_GAP_SECONDS` (30 s). Longer gaps, such as the pause in the middle of a Stroop run, stay unlabelled.
+- The N-back and Stroop reaction times are the keyboard clock's time since it started, so they hold the true reaction time plus a constant for the whole block. The converter subtracts `task_time * 1000`, which keeps them consistent inside a block. Only compare a reaction time with the same block's median. PVT's values are already true reaction times.
+- The LSTM's 10-second windows never run across two tasks, and a session's tasks always stay on the same side of the train and test split.
+
+### Questionnaires and lighting
+
+**Questionnaire timing (an assumption).** The paper forms are treated as filled in after every two tasks, and the lighting condition changed after that. So `config.py` groups the tasks in pairs, and each group gets the mean of two NASA-TLX columns:
+
+| Group | Tasks | TLX columns averaged |
+|---|---|---|
+| 1 | PVT, N-back | T1 and T2 |
+| 2 | Stroop, Reading | T3 and T4 |
+
+If the forms turn out to be one per task, set `QUESTIONNAIRE_TASK_GROUPS = (('PVT',), ('N-back',), ('Stroop',), ('Reading',))` and `TLX_COLUMNS_BY_GROUP = ((1,), (2,), (3,), (4,))`, then re-run with `--overwrite`. PANAS, KSS and the lighting ratings exist only as start and end values for the whole block, so they stay block-level.
+
+The four conditions are numbered the same way in the ratings table and the lighting table: 1 baseline, 2 self-adjusted, 3 preference replay, 4 biodynamic (variable lighting). A block is matched from its day and the condition in its file name: `Standard` is condition 1, `Personalised` is condition 2 on day 1 and condition 3 on day 2, and `VTL` or `Biodynamic` is condition 4. The lux and colour temperature are read from the docx text (for example `650 lux3300 K`); an entry that cannot be read cleanly is kept with `check` set to `true`. `load_session_ratings(folder)` in `dataset.py` returns a session's `ratings.json`. The models do not use these values yet.
 
 ### Folder naming
 
-Name every session folder:
-
-```
-user_<n>_<DD>_<MM>_<YYYY>_test_<n>
-```
+Session folders are named `user_<n>_<DD>_<MM>_<YYYY>_test_<n>`:
 
 | Part | Meaning | Example |
 |---|---|---|
-| `user_<n>` | The participant number. The same person always keeps the same number. | `user_1` |
-| `<DD>_<MM>_<YYYY>` | The recording date, day first, two digits for day and month. | `23_07_2026` |
-| `test_<n>` | That participant's test number, counting up for each of their sessions. | `test_1` |
+| `user_<n>` | The participant number. The same person always keeps the same number. | `user_3` |
+| `<DD>_<MM>_<YYYY>` | The recording date, day first, two digits for day and month. | `20_10_2026` |
+| `test_<n>` | The block's session number (`S1` is block A, `S2` is block B). | `test_1` |
 
-So `user_1_23_07_2026_test_1` is user 1's first test, recorded on 23 July 2026,
-and `user_1_24_07_2026_test_2` is the same user's second test.
-
-Rules:
-- All lowercase (`user`, `test`). Underscores only, no spaces.
-  The check is case-sensitive, so `user_1_...` is flagged.
-- Never reuse a name. Each folder must be unique.
-- Each recording is its own folder. **Do not copy one recording into several
-  folders** — the pipeline would count it several times and inflate every
-  result (see §9).
-- Renaming a folder only means renaming it. The files inside keep their names.
+`prepare_sessions.py` writes these names for you. If you create one by hand:
+all lowercase, underscores only, never reuse a name, and **never copy one
+recording into several folders** (the pipeline would count it several times and
+inflate every result, see §9).
 
 **To check your folders:** run
 
@@ -365,22 +479,28 @@ python -m light_ml.config
 ```
 
 It lists every folder under `HOME_DATA_ROOT` and marks each as `OK` or `WARN`,
-with the user, date and test number it read from the name. For a date-only name
-such as `23_07_2026_Test` it tells you the format to rename it to. The loaders
-and `calibrate_thresholds.py` also print a warning for any folder that doesn't
+with the user, date and test number it read from the name. The loaders and
+`calibrate_thresholds.py` also print a warning for any folder that doesn't
 follow the pattern, but they still load it.
 
-**After renaming**, update the names in `config.py` that point at specific
-folders — `EXCLUDE_SESSIONS` and `BASE_MODEL_HOME_SESSION` — to match. The
-defaults assume `user_1_23_07_2026_test_1`, so change the user, date and test
-numbers there if yours differ.
+**After preparing sessions**, update the names in `config.py` that point at
+specific folders: `EXCLUDE_SESSIONS`, `REPLAY_SESSION` and
+`BASE_MODEL_HOME_SESSION`. The defaults are placeholders
+(`user_3_20_10_2026_test_1` and `_test_2`).
 
 ### Adding more subjects
 
-Drop each new session's four CSVs into its own correctly named folder under
-`HOME_DATA_ROOT`. Nothing else needs to change; `load_all_home_sessions` picks
-them up next run, skipping (with a printed warning, not a crash) any session
-that errors out, and anything named in `EXCLUDE_SESSIONS`.
+Put the participant's folders under `raw_data/` and re-run
+`python -m light_ml.data_preprocessing.prepare_sessions`. It skips sessions that
+already exist (add `--overwrite` to rebuild), and `--participant <n>` limits it
+to one person. Then `load_all_home_sessions` picks the new sessions up next run,
+skipping (with a printed warning, not a crash) any session that errors out, and
+anything named in `EXCLUDE_SESSIONS`.
+
+**Day 1 is not verified.** The layout above was checked on a day 2 folder
+(participant 3). Day 1 has a different protocol, and a block whose files don't
+match the file-name pattern is skipped without a message. Run the converter on
+a day 1 folder and read what it prints.
 
 ### How the name is used for train/test splitting
 
@@ -543,8 +663,18 @@ recommended) and install from the project root:
 ```
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
+
+With `uv`, create the environment with `uv venv --python 3.10 .venv` and install
+with `uv pip install -r requirements.txt`. A `uv`-created environment has no `pip`
+inside it, so a bare `pip` or `pip3` finds a different Python on the PATH and
+installs there. Check with `which python` (it should end in `.venv/bin/python`).
+Python 3.10 to 3.12 is the safe range; very new Python versions often lack
+wheels for torch and brainflow.
+
+`mne` reads the EDF files and `openpyxl` reads the xlsx files; both are needed by
+`prepare_sessions.py`.
 
 `numpy>=2.0` is a hard requirement — `compute_band_powers` uses
 `np.trapezoid`, which doesn't exist before NumPy 2.0. The other minimum
@@ -559,13 +689,15 @@ including `pylsl` and `brainflow`) is the `light_ml` environment. The second
 (PsychoPy, Tobii, openpyxl, opencv) is for the task battery,
 `DyLiOpt new code.py`, which also needs `pylsl` and `enocean_lighting.py` next
 to it. PsychoPy and the Tobii SDK often support only older Python versions and
-may not support NumPy 2, so if pip reports a conflict, install the second
-section into a separate environment. The two programs only talk through LSL and
+may not support NumPy 2. PsychoPy 2026.2.5 did install next to NumPy 2.2 on
+Python 3.10 without a conflict, so one environment may be enough; if pip does
+report a conflict, install the second section into a separate environment. The two programs only talk through LSL and
 the saved files, so they can run in different environments, and even on
 different machines on the same network (LSL needs the same subnet and open
 UDP ports).
 
-`data/` and `models/` are not tracked by git (see `.gitignore`), so a fresh
+`raw_data/`, `data/` and `models/` are not tracked by git (see `.gitignore`;
+`raw_data/` also holds participant names, so keep it out of the repo), so a fresh
 clone has to be given its recordings, and the trained model files are rebuilt
 with the training commands in §1. Each folder keeps a `.gitkeep` file so it
 exists after cloning; the training code writes into `models/` and fails if it
@@ -583,7 +715,10 @@ is missing.
 - **Relaxed is switched off** by default (`LOW_THRESHOLD = 0.0`) until the model
   shows a usable signal on that side.
 - **No occupancy source** yet; `occupancy_fn` assumes always occupied.
-- **No ECG/HRV and no lighting logs yet.** Lighting inputs are not model inputs,
+- **ECG is recorded now, but only crudely used.** The new sessions have a clean
+  100 Hz ECG, but the model's ECG feature is the mean voltage per second, which
+  says little about heart state. Heart rate and HRV features are not built.
+- **No lighting logs yet.** Lighting inputs are not model inputs,
   and the NSGA-II optimiser, energy objective and comfort score from the spec
   are not built.
 - **Live luminaire output is not wired.** A live run decides and prints lighting
@@ -593,11 +728,25 @@ is missing.
   imputer fills its features.
 - **Live N-back reaction times are not stimulus-locked.** The task battery's
   keyboard clock is never reset per trial, so `rt` is time since the keyboard was
-  created. Training subtracts `task_time * 1000` to compensate, and the live
+  created. The converter subtracts `task_time * 1000` to compensate (N-back and Stroop), and the live
   stream sends the same corrected value. It is an approximation that drifts
   between tasks and runs, but the median split still works.
-- **EEG row mapping needs checking** (§12).
-- **Weak model signal.** On the current data the probability barely separates
+- **Live EEG does not match the training EEG yet.** Training uses a 30-channel
+  amplifier recorded to EDF; `live_source.py` reads a BrainFlow board (§12).
+- **Labels exist only inside the recorded PVT, N-back and Stroop runs** (about
+  850 labelled seconds per block for participant 3). Reading has no per-trial
+  reaction time, so it is not used for labels, and the pause in the middle of a
+  Stroop run stays unlabelled.
+- **The ratings are not used by the models.** They are stored in each session's
+  `ratings.json`. The questionnaire timing (one form per two tasks) is an
+  assumption, set in `config.py`.
+- **The ratings CSV and the lighting docx may be incomplete.** Sessions without a
+  matching row are still built, with empty ratings, and the converter lists them.
+- **Day 1 sessions are unverified** (§6).
+- **EEG and tasks are synchronised by clock only.** The EDF has no task markers
+  (its annotations are impedance readings), so alignment depends on the EDF
+  header time. The unix times in `eeg.csv` are good to about a second.
+- **Weak model signal.** On the earlier single-session data the probability barely separates
   slow from fast reactions (AUC about 0.58 with a wide interval). Treat the
   lighting side as a demonstration of the control logic until there are more
   independent sessions.
@@ -637,7 +786,7 @@ The task battery publishes four LSL outlets:
 | `TriggerStream` | Markers | numeric event codes (int32) |
 | `TriggerStreamLabels` | Markers | `<code>:<label>` text |
 | `GazeStream` | Gaze | gaze x, gaze y, left pupil, right pupil; irregular rate; valid samples only |
-| `NBackEvents` | NBack | reaction time (ms) of each correct target in the real run (not practice), as `RT - task_time * 1000`, matching `load_home_tested_data` |
+| `NBackEvents` | NBack | reaction time (ms) of each correct target in the real run (not practice), as `RT - task_time * 1000`, matching what `prepare_sessions.py` writes to `labels.csv` |
 
 The last two are what `live_source.py` subscribes to, together with an ECG stream
 (type `EKG`) from your ECG app, if you have one. Marker streams are published for
@@ -663,23 +812,19 @@ The keys of `BOARD_PARAMS` are attribute names of BrainFlow's `BrainFlowInputPar
 (`serial_port`, `ip_address`, `mac_address`, ...). Close any other program that has
 the board open first.
 
-### EEG row mapping (check this)
+### EEG source: training versus live
 
-Training reads the BrainFlow CSV with `load_home_tested_data`, which treats columns
-`0 .. NUM_EEG_CHANNELS-1` as EEG and takes the timestamp from
-`BRAINFLOW_TIMESTAMP_COLUMN`. A live board reports its EEG rows through
-`BoardShim.get_eeg_channels(BOARD_ID)`. On a Cyton these are rows 1-8, with row 0
-being a packet counter, so the training loader may be reading the packet counter as
-EEG channel 0.
+Training EEG comes from the 30-channel EDF recordings (M1 and M2 dropped,
+resampled to 250 Hz, see §6). The live path above reads a BrainFlow board. Those are different
+devices, so a live run on a BrainFlow board does **not** feed the model the same
+kind of input it was trained on. To make live runs valid, the live EEG has to come
+from the same 30-channel amplifier, with the same channels in the same order, at
+`EEG_FS` (250 Hz), in microvolts. Whether that amplifier streams over LSL (in which
+case `LslSource` can read it with a small change to `live_source.py`) is still to be
+decided.
 
-With `EEG_ROWS_MODE = 'loader'` (the default) the live run reads the same rows as
-training, so live and training features stay consistent, and it prints an
-`EEG warning` when those rows differ from the board's EEG rows. If you see that
-warning:
-1. Print `BoardShim.get_eeg_channels(BOARD_ID)` and compare it with the columns in a
-   raw BrainFlow CSV to confirm which columns are really EEG.
-2. If the loader is wrong, fix the column mapping in `load_home_tested_data`,
-   retrain everything (§5), and then set `EEG_ROWS_MODE = 'board'`.
+`EEG_ROWS_MODE = 'loader'` and `BRAINFLOW_TIMESTAMP_COLUMN` only matter for the
+old BrainFlow board path. Training no longer uses them.
 
 ### What a live run does
 
