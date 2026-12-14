@@ -47,11 +47,6 @@ class EmaSmoother:
             self.value = self.alpha * probability + (1 - self.alpha) * self.value
         return self.value
 
-# Define Constraints
-LUX_MIN, LUX_MAX = 300, 750
-CCT_MIN, CCT_MAX = 2700, 6500
-
-
 def make_windows(x, y, groups, window_len = WINDOW_LEN, stride = 1):
     groups = np.asarray(groups)
     x = np.asarray(x)

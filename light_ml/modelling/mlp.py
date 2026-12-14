@@ -150,17 +150,6 @@ def open_source_data_ml_model(clare_path, home_tested_path):
     joblib.dump(classifier, 'models/master_data_model.pkl')
     joblib.dump(scaler, 'models/master_data_scaler.pkl')
     joblib.dump(imputer, 'models/master_data_imputer.pkl')
-
-    # Evaluate the model
-    testing_pred_y = classifier.predict(x_test_scaled)
-    accuracy = accuracy_score(y_test, testing_pred_y)
-
-    print(f"Model Accuracy: {accuracy * 100:.2f}%")
-    print(classification_report(y_test, testing_pred_y))
-
-    # Save model
-    joblib.dump(classifier, 'models/master_eeg_model.pkl')
-    joblib.dump(scaler, 'models/master_scaler.pkl')
     
 # Call pre trained model and run data through it
 def transfer_learning_home_data(data_path, model_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', num_eeg_channels = NUM_EEG_CHANNELS, output_path = None):
@@ -245,7 +234,7 @@ if __name__ == "__main__":
     # Evaluate model performance
     open_source_data_ml_model(clare_dataset_path, home_dataset_path)
 
-    # IGNORE ALL corresponding functions
+    # IGNORE ALL following functions
     
     # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)
