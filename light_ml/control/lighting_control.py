@@ -5,6 +5,7 @@ import numpy as np
 
 # Define Parameters
 LUX_MIN, LUX_MAX = 300, 750
+# Luminaire range is 3000 to 5000 K (was 2700 to 6500 K)
 CCT_MIN, CCT_MAX = 3000, 5000
 
 HIGH_LOAD_CCT_THRESHOLD = 5000

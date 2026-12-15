@@ -11,6 +11,8 @@ import joblib
 import scipy.io as sci
 import numpy as np
 import csv
+# re reads the experiment number from file names and label column names
+import re
 from pathlib import Path
 
 # Define feature lengths
@@ -313,36 +315,55 @@ def combine_home_tested_data(eeg_df, ecg_df, gaze_df, nback_df, window_size = '1
     return combined_df
 
 
-def load_clare_dataset(file_path, fs = 250):
+# CLARE label files hold one rating per experiment (column level_<n>) every 10 seconds (54 rows for a ~540 s experiment)
+CLARE_LABEL_SECONDS_PER_ROW = 10
+
+def _find_subdir(parent, name):
+    # Folder names differ in case between CLARE downloads (Gaze / GAZE), so match without regard to case
+    if parent is None or not parent.exists():
+        return None
+    for d in parent.iterdir():
+        if d.is_dir() and d.name.lower() == name.lower():
+            return d
+    return None
+
+def _experiment_number(file):
+    match = re.search(r'(\d+)\.csv$', file.name)
+    return int(match.group(1)) if match else None
+
+# CLARE recordings are 256 Hz (timestamps step by 1/256 s), the default was 250
+def load_clare_dataset(file_path, fs = 256):
     clare_path = Path(file_path)
 
-    eeg_path = clare_path / "EEG"
-    if not eeg_path.exists():
+    # Find the folders without regard to upper or lower case
+    eeg_root = _find_subdir(clare_path, "EEG")
+    if eeg_root is None:
         return pd.DataFrame()
-    
-    subjects = [d.name for d in (clare_path / "EEG").iterdir() if d.is_dir()]
+
+    subjects = [d.name for d in eeg_root.iterdir() if d.is_dir()]
+    label_root = _find_subdir(clare_path, "Labels")
 
     all_subject_data = []
 
     for subject_id in subjects:
         subject_dfs = []
 
-        data_paths = {
-            'EEG': clare_path / "EEG" / subject_id,
-            'Gaze': clare_path / "Gaze" / subject_id,
-            'ECG': clare_path / "ECG" / subject_id,
-            'EDA': clare_path / "EDA" / subject_id
-        }
-
-        for name, path in data_paths.items():
-            if not path.exists():
+        for name in ['EEG', 'Gaze', 'ECG', 'EDA']:
+            root = _find_subdir(clare_path, name)
+            path = root / subject_id if root is not None else None
+            if path is None or not path.exists():
                 continue
 
             # Find "experimental" files
-            files = list(path.glob("*exp*.csv"))
+            # Sorted so the experiments are always read in the same order
+            files = sorted(path.glob("*exp*.csv"))
             data = []
 
             for file in files:
+                experiment = _experiment_number(file)
+                if experiment is None:
+                    continue
+
                 try:
                     df = pd.read_csv(file)
                 except pd.errors.EmptyDataError:
@@ -350,7 +371,6 @@ def load_clare_dataset(file_path, fs = 250):
 
                 if 'Timestamp' in df.columns:
                     df['Second'] = df['Timestamp'].astype(int)
-                    
 
                     if name == 'EEG':
                         df = interpolate_missing_values(df)
@@ -365,56 +385,73 @@ def load_clare_dataset(file_path, fs = 250):
                     # Group by second (time) index to compress high frequency data to 1Hz
                     else:
                         df_1hz = df.groupby('Second').mean().reset_index()
-                        
+
+                    # Tag every row with its experiment so signals are only joined within the same experiment
+                    df_1hz['Experiment'] = experiment
                     data.append(df_1hz)
 
             if data:
                 combined_data = pd.concat(data, ignore_index = True)
-                combined_data = combined_data.rename(columns = {c: f"{name}_{c}" for c in combined_data.columns if c != 'Second'})
+                # Experiment keeps its name so the merge below can use it
+                combined_data = combined_data.rename(columns = {c: f"{name}_{c}" for c in combined_data.columns if c not in ('Second', 'Experiment')})
                 subject_dfs.append(combined_data)
 
-        # Merge all data on to the Second index
+        # Merge all data on to the experiment and Second index
         if subject_dfs:
             subject = subject_dfs[0]
             for i in range(1, len(subject_dfs)):
-                subject = pd.merge(subject, subject_dfs[i], on = 'Second', how = 'inner')
+                # Joining on Second alone matched every experiment against every other, so join on both keys
+                subject = pd.merge(subject, subject_dfs[i], on = ['Experiment', 'Second'], how = 'inner')
 
-            # Outputs how much data and how many gaps each subject is contributing (after merge)
-            if len(subject) > 1:
-                seconds = np.sort(subject['Second'].values)
+            subject = subject.sort_values(['Experiment', 'Second']).reset_index(drop = True)
+
+            # Outputs how much data and how many gaps each experiment is contributing (after merge)
+            for experiment, part in subject.groupby('Experiment'):
+                seconds = part['Second'].values
                 expected_span = seconds[-1] - seconds[0] + 1
                 dropped = expected_span - len(seconds)
-                print(f"Subject {subject_id}: {len(seconds)} seconds kept, {dropped} gaps within a {expected_span}s span")
+                print(f"Subject {subject_id} experiment {experiment}: {len(seconds)} seconds kept, {dropped} gaps within a {expected_span}s span")
 
             subject['Participant ID'] = subject_id
-            # Label extraction 
+            # Label extraction
 
-            label_file = clare_path / "Labels" / f"{subject_id}.csv"
-            if label_file.exists():
+            # Labels folder found without regard to case
+            label_file = label_root / f"{subject_id}.csv" if label_root is not None else None
+            if label_file is not None and label_file.exists():
                 label_df = pd.read_csv(label_file)
-                
-                # Assuming the file is just sequential cognitive levels per row/second
-                # Take the mean cognitive load across the 4 levels for that second
-                if len(label_df.columns) == 4: 
-                    mean_levels = label_df.mean(axis=1)
-                    
-                    # Ensure label length matches the merged sensor data length
-                    min_len = min(len(subject), len(mean_levels))
-                    subject = subject.iloc[:min_len].copy()
-                    
-                    # 1 if cognitive load is above median, 0 if below
-                    median_level = mean_levels.median()
-                    second_labels = pd.DataFrame({
-                        'Second': np.arange(len(mean_levels)),
-                        'Binary_Label': (mean_levels > median_level).astype(int).values
-                    })
-                    subject = pd.merge(subject, second_labels, on = 'Second', how = 'inner')
-                    
+
+                # Each column (level_<n>) is the rating series of experiment <n>, one rating per 10 s, and was
+                # previously averaged across experiments and treated as one rating per second
+                level_columns = {}
+                for i, column in enumerate(label_df.columns):
+                    match = re.search(r'(\d+)$', str(column))
+                    if match:
+                        level_columns[int(match.group(1))] = i
+
+                ratings = label_df.apply(pd.to_numeric, errors = 'coerce').to_numpy(dtype = float)
+                if len(level_columns) == 0 or np.isnan(ratings).all():
+                    print(f"Subject {subject_id}: label file has no usable ratings, labels set to 0")
+                    subject['Binary_Label'] = 0
                 else:
-                    # Fallback if label structure is unexpected
-                    subject['Binary_Label'] = 0 
+                    # 1 if the rating is above the subject's median rating, 0 otherwise
+                    median_level = np.nanmedian(ratings)
+
+                    elapsed = subject['Second'] - subject.groupby('Experiment')['Second'].transform('min')
+                    rows = (elapsed // CLARE_LABEL_SECONDS_PER_ROW).astype(int).to_numpy()
+                    columns = subject['Experiment'].map(level_columns)
+
+                    rating = np.full(len(subject), np.nan)
+                    has_column = columns.notna().to_numpy()
+                    in_range = has_column & (rows < ratings.shape[0])
+                    rating[in_range] = ratings[rows[in_range], columns[in_range].astype(int).to_numpy()]
+
+                    subject['Binary_Label'] = np.where(np.isnan(rating), np.nan, (rating > median_level).astype(float))
+                    # Seconds with no rating (a missing experiment column or the unrated tail) cannot be used
+                    subject = subject.dropna(subset = ['Binary_Label']).copy()
+                    subject['Binary_Label'] = subject['Binary_Label'].astype(int)
             else:
                 # Fallback if label file is missing
+                print(f"Subject {subject_id}: no label file, labels set to 0")
                 subject['Binary_Label'] = 0
 
             all_subject_data.append(subject)
@@ -423,7 +460,7 @@ def load_clare_dataset(file_path, fs = 250):
         return pd.concat(all_subject_data, ignore_index = True)
     else:
         return pd.DataFrame()
-    
+
 def create_clare_dataset(clare_path, num_eeg_channels = NUM_EEG_CHANNELS):
     clare_df = load_clare_dataset(clare_path)
     columns = all_feature_columns(home_eeg_channel_names(num_eeg_channels))

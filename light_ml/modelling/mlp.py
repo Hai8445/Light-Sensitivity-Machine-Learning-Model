@@ -150,6 +150,8 @@ def open_source_data_ml_model(clare_path, home_tested_path):
     joblib.dump(classifier, 'models/master_data_model.pkl')
     joblib.dump(scaler, 'models/master_data_scaler.pkl')
     joblib.dump(imputer, 'models/master_data_imputer.pkl')
+
+    # Removed the repeated evaluation and the unused master_eeg_model.pkl / master_scaler.pkl saves
     
 # Call pre trained model and run data through it
 def transfer_learning_home_data(data_path, model_path = 'models/master_data_model.pkl', scaler_path = 'models/master_data_scaler.pkl', imputer_path = 'models/master_data_imputer.pkl', num_eeg_channels = NUM_EEG_CHANNELS, output_path = None):
@@ -234,7 +236,7 @@ if __name__ == "__main__":
     # Evaluate model performance
     open_source_data_ml_model(clare_dataset_path, home_dataset_path)
 
-    # IGNORE ALL following functions
+    # IGNORE ALL corresponding functions
     
     # home_tested_data_ml_model(home_dataset_path)
     # open_source_eeg_data_ml_model(sam_40_dataset_path, home_dataset_path)

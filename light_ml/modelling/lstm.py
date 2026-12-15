@@ -10,7 +10,8 @@ from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 from torch.utils.data import TensorDataset, DataLoader
 
-from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, EXCLUDE_SESSIONS, session_group_id, validate_session_name
+# BASE_MODEL_HOME_SESSION is imported so it can be excluded below
+from light_ml.config import NUM_EEG_CHANNELS, HOME_DATA_ROOT, EXCLUDE_SESSIONS, BASE_MODEL_HOME_SESSION, session_group_id, validate_session_name
 
 from light_ml.data_preprocessing.dataset import build_home_feature_row, home_eeg_channel_names, all_feature_columns, load_all_home_sessions, prepare_home_features, create_home_only_dataset
 
@@ -46,6 +47,9 @@ class EmaSmoother:
         else:
             self.value = self.alpha * probability + (1 - self.alpha) * self.value
         return self.value
+
+# Removed unused lighting limits; the only copy lives in lighting_control.py
+
 
 def make_windows(x, y, groups, window_len = WINDOW_LEN, stride = 1):
     groups = np.asarray(groups)
@@ -119,6 +123,8 @@ def train_home_lstm(home_root, mlp_path = 'models/master_data_model.pkl', scaler
     torch.manual_seed(42)
     np.random.seed(42)
 
+    # The MLP was trained on the base home session, so keep that session out of the LSTM's training and test data
+    exclude_sessions = tuple(exclude_sessions) + (BASE_MODEL_HOME_SESSION,)
     x_h, y_h, ids_h = prepare_home_features(home_root, mlp_path, scaler_path, imputer_path, num_eeg_channels, exclude_sessions)
     xh_win, yh_win, gh_win = make_windows(x_h, y_h, ids_h, window_len)
     print(f"Home windows: {xh_win.shape}")

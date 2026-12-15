@@ -128,7 +128,7 @@ except ImportError:
 # =============================================================================
 # CONFIGURATION
 # =============================================================================
-TOBII_DUMMY_MODE      = False
+TOBII_DUMMY_MODE      = True
 USE_PARALLEL_PORT     = False
 PARALLEL_PORT_ADDRESS = 0x0378
 
